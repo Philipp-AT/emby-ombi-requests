@@ -266,6 +266,13 @@ namespace OmbiRequests.Tests
                     return (200, series);
                 }
 
+                if (method == "POST" && path.StartsWith("/api/v2/Search/multi/", StringComparison.Ordinal))
+                {
+                    return (200, new JsonArray(
+                        new JsonObject { ["id"] = "500002", ["mediaType"] = "tv", ["title"] = "Show 500002", ["overview"] = "", ["poster"] = "/t.jpg" },
+                        new JsonObject { ["id"] = "500045", ["mediaType"] = "tv", ["title"] = "Show 500045", ["overview"] = "", ["poster"] = "/t.jpg" }));
+                }
+
                 if (FailPaths.Any(f => path.StartsWith(f, StringComparison.Ordinal)))
                 {
                     return (500, new { error = "boom" });

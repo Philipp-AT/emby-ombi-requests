@@ -156,7 +156,7 @@ body.ombi-page-open .backdropContainer {
 }
 
 .ombi-card:hover .ombi-card-imgbox,
-.ombi-card:focus .ombi-card-imgbox {
+.ombi-card:focus-visible .ombi-card-imgbox {
     box-shadow: 0 0 0 .2em currentColor;
     transform: scale(1.03);
 }
@@ -244,6 +244,10 @@ div.ombi-img-missing .md-icon {
     margin: .8em 0;
     opacity: .85;
     padding: .3em 0;
+}
+
+.ombi-page:focus {
+    outline: none;
 }
 
 .ombi-back:hover,
@@ -833,6 +837,7 @@ div.ombi-img-missing .md-icon {
     }
 }
 
+.ombi-retry,
 .ombi-row-action {
     background: rgba(128, 128, 128, .25);
     border: 0;

@@ -916,6 +916,50 @@ ombiServer.Calls.Clear();
 var quickStatus = await service.GetStatusAsync(boss, CancellationToken.None, withQuotas: false);
 Check("the quick status asks Ombi for no quotas", quickStatus.CanRequest + " " + ombiServer.Calls.Count(c => c.Path.Contains("quota", StringComparison.OrdinalIgnoreCase) || c.Path.Contains("remaining", StringComparison.OrdinalIgnoreCase)), "True 0");
 
+// ---------------------------------------------------------------------------------------------
+Section("Fewer calls to Ombi: search, library pages, request lists");
+int ShowCalls() => ombiServer.Calls.Count(c => c.Path.StartsWith("/api/v2/Search/tv/moviedb/", StringComparison.Ordinal));
+int RequestListCalls() => ombiServer.Calls.Count(c => c.Path.StartsWith("/api/v2/Requests/", StringComparison.Ordinal));
+object Cache(string name) => service.GetType().GetField(name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(service);
+void ForgetShows()
+{
+    ((System.Collections.IDictionary)Cache("channelShowCache")).Clear();
+    ((System.Collections.IDictionary)Cache("detailsCache")).Clear();
+}
+
+ForgetShows();
+ombiServer.Calls.Clear();
+var firstSearch = await service.SearchAsync(boss, "show", "all", CancellationToken.None);
+var firstCalls = ShowCalls();
+((System.Collections.IDictionary)Cache("detailsCache")).Clear();
+var secondSearch = await service.SearchAsync(boss, "show", "all", CancellationToken.None);
+Check("search: series are loaded once and kept", firstCalls + " " + ShowCalls() + " " + secondSearch.All(i => i.Year == 2019 && i.Seasons == null), "2 2 True");
+
+ForgetShows();
+var releaseShows = new TaskCompletionSource<bool>();
+ombiServer.HoldPath = "/api/v2/Search/tv/moviedb/";
+ombiServer.HoldUntil = releaseShows.Task;
+var searchTime = System.Diagnostics.Stopwatch.StartNew();
+var quickSearch = await service.SearchAsync(boss, "show", "all", CancellationToken.None);
+Check("search: does not wait for slow series", quickSearch.Count + " " + (searchTime.Elapsed < TimeSpan.FromSeconds(10)) + " " + quickSearch[0].Title, "2 True Show 500002");
+releaseShows.SetResult(true);
+ombiServer.HoldPath = null;
+
+ForgetShows();
+await service.GetLibraryItemAsync(boss, "71", CancellationToken.None);
+((System.Collections.IDictionary)Cache("detailsCache")).Clear();
+ombiServer.Calls.Clear();
+Check("library pages: the next page of the series asks Ombi for nothing", (await service.GetLibraryItemAsync(boss, "71", CancellationToken.None)).MissingEpisodes + " " + ShowCalls(), "1 0");
+
+ForgetShows();
+ombiServer.Calls.Clear();
+await service.GetAllRequestsAsync(false, CancellationToken.None);
+await service.GetAllRequestsAsync(true, CancellationToken.None);
+var listCalls = RequestListCalls();
+service.GetType().GetMethod("ForgetDetails", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(service, new object[] { "movie", 1 });
+await service.GetAllRequestsAsync(false, CancellationToken.None);
+Check("all requests: loaded once, and again after a change", listCalls + " " + RequestListCalls(), "2 4");
+
 var appHostProxy = Fake.Create<MediaBrowser.Controller.IServerApplicationHost, AppHostProxy>();
 var injector = new OmbiRequests.Web.WebAppInjector(Fake.Create<IServerConfigurationManager, ServerConfigProxy>(), appHostProxy, logger);
 var webSource = Path.Combine(PathsProxy.DataPath, "dashboard-ui");

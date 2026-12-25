@@ -67,6 +67,7 @@
             RequestedOn: 'Requested on {0}',
             SearchSectionTitle: 'Not in Emby yet – request',
             Back: 'Back',
+            Retry: 'Try again',
             Error: 'Something went wrong: {0}',
             Overview: 'Overview',
             Keywords: 'Keywords',
@@ -162,6 +163,7 @@
             RequestedOn: 'Angefragt am {0}',
             SearchSectionTitle: 'Noch nicht in Emby – anfragen',
             Back: 'Zurück',
+            Retry: 'Erneut versuchen',
             Error: 'Etwas ist schiefgelaufen: {0}',
             Overview: 'Handlung',
             Keywords: 'Schlagwörter',
@@ -339,6 +341,20 @@
         });
     }
 
+    /** Shows an error with a button that tries the same again. */
+    function showError(container, text, retry) {
+        container.innerHTML = '<div class="ombi-message ombi-error"><span>' + esc(text) + '</span> ' +
+            '<button type="button" class="ombi-retry">' + esc(t('Retry')) + '</button></div>';
+        container.querySelector('.ombi-retry').addEventListener('click', retry);
+    }
+
+    /** Focus for keyboard and remote control, without moving the page. */
+    function focusOn(element) {
+        if (element && element.isConnected && typeof element.focus === 'function') {
+            element.focus({ preventScroll: true });
+        }
+    }
+
     // ---------- cards ----------
 
     function cardHtml(item) {
@@ -349,7 +365,7 @@
         return '<button type="button" class="ombi-card" data-type="' + esc(item.MediaType) + '" data-id="' + esc(item.TmdbId) + '">' +
             '<div class="ombi-card-imgbox">' + poster + statusBadge(item.Status) + '</div>' +
             '<div class="ombi-card-title">' + esc(item.Title) + '</div>' +
-            '<div class="ombi-card-sub secondaryText">' + esc(item.Year || '') + ' · ' + esc(item.MediaType === 'tv' ? t('Series') : t('Movies')) + '</div>' +
+            '<div class="ombi-card-sub secondaryText">' + esc(item.Year ? item.Year + ' · ' : '') + esc(item.MediaType === 'tv' ? t('Series') : t('Movies')) + '</div>' +
             '</button>';
     }
 
@@ -441,13 +457,17 @@
     // ---------- details ----------
 
     /** Shows a title on the requests page; from Emby's search the page is opened just for it. */
-    function showDetails(item) {
-        openPage().then(function (current) {
+    function showDetails(item, fromHistory) {
+        openPage(fromHistory).then(function (current) {
             if (!current) {
                 return;
             }
             if (!current.main.classList.contains('hide')) {
                 current.mainScroll = current.element.scrollTop;
+                current.mainFocus = current.main.contains(document.activeElement) ? document.activeElement : null;
+            }
+            if (!fromHistory) {
+                pushHistory(current, { MediaType: item.MediaType, TmdbId: item.TmdbId });
             }
             current.main.classList.add('hide');
             current.details.classList.remove('hide');
@@ -457,18 +477,36 @@
             var view = { body: current.details, expandedSeasons: {}, request: request };
             current.details.innerHTML = backButtonHtml() + '<div class="ombi-loading">' + esc(t('Loading')) + '</div>';
             bindBackButton(current.details);
+            focusOn(current.details.querySelector('.ombi-back'));
 
-            api('Details', { MediaType: item.MediaType, TmdbId: item.TmdbId }).then(function (details) {
-                if (page === current && current.detailsRequest === request) {
-                    renderDetails(view, details);
-                }
-            }, function (err) {
-                if (page === current && current.detailsRequest === request) {
-                    current.details.innerHTML = backButtonHtml() + '<div class="ombi-message ombi-error">' + esc(t('Error', err.message)) + '</div>';
-                    bindBackButton(current.details);
-                }
-            });
+            function load() {
+                api('Details', { MediaType: item.MediaType, TmdbId: item.TmdbId }).then(function (details) {
+                    if (page === current && current.detailsRequest === request) {
+                        renderDetails(view, details);
+                    }
+                }, function (err) {
+                    if (page === current && current.detailsRequest === request) {
+                        current.details.innerHTML = backButtonHtml() + '<div></div>';
+                        bindBackButton(current.details);
+                        showError(current.details.lastElementChild, t('Error', err.message), function () {
+                            current.details.lastElementChild.innerHTML = '<div class="ombi-loading">' + esc(t('Loading')) + '</div>';
+                            focusOn(current.details.querySelector('.ombi-back'));
+                            load();
+                        });
+                    }
+                });
+            }
+            load();
         });
+    }
+
+    /** One step back, by the page's own button or Escape: the same as the browser's back button. */
+    function goBack() {
+        if (page && page.entries && page.entries[navigation.currentEntry.id]) {
+            navigation.back();
+        } else {
+            backFromDetails();
+        }
     }
 
     /** Back to the discover/search list, or out of the page if it was opened for this title only. */
@@ -477,7 +515,7 @@
         if (!current) {
             return;
         }
-        if (!current.mainRendered) {
+        if (!current.mainRendered || current.details.classList.contains('hide')) {
             closeRequestsPage();
             return;
         }
@@ -486,6 +524,7 @@
         current.details.innerHTML = '';
         current.main.classList.remove('hide');
         current.element.scrollTop = current.mainScroll || 0;
+        focusOn(current.mainFocus && current.mainFocus.isConnected ? current.mainFocus : current.main.querySelector('.ombi-tab-active, .ombi-tab'));
     }
 
     function backButtonHtml() {
@@ -495,7 +534,7 @@
     function bindBackButton(root) {
         var button = root.querySelector('.ombi-back');
         if (button) {
-            button.addEventListener('click', backFromDetails);
+            button.addEventListener('click', goBack);
         }
     }
 
@@ -666,6 +705,7 @@
         }
 
         html += '</div>';
+        var hadFocus = view.body.contains(document.activeElement);
         view.body.innerHTML = html;
 
         // Set as a property, not in the markup: a quote in the URL could otherwise break out of url().
@@ -675,6 +715,9 @@
         }
 
         bindBackButton(view.body);
+        if (hadFocus) {
+            focusOn(view.body.querySelector('.ombi-back'));
+        }
         if (seasons.length) {
             bindSeasonSelection(view);
         }
@@ -1053,8 +1096,19 @@
                 renderCards(grid, items, 'grid');
             }, function (err) {
                 if (version === contentVersion) {
-                    showMessage(t('Error', err.message), true);
+                    showError(content, t('Error', err.message), runSearch);
                 }
+            });
+        }
+
+        function loadSection(row) {
+            row.innerHTML = '<div class="ombi-loading">' + esc(t('Loading')) + '</div>';
+            api('Discover', { Category: row.getAttribute('data-category'), Count: 20 }).then(function (items) {
+                renderCards(row, items, 'row');
+            }, function (err) {
+                showError(row, t('Error', err.message), function () {
+                    loadSection(row);
+                });
             });
         }
 
@@ -1063,17 +1117,11 @@
             content.innerHTML = DISCOVER_SECTIONS.map(function (section) {
                 return '<div class="ombi-section">' +
                     '<h2 class="sectionTitle ombi-section-title">' + esc(t(section.title)) + '</h2>' +
-                    '<div class="ombi-cards ombi-cards-row" data-category="' + esc(section.category) + '"><div class="ombi-loading">' + esc(t('Loading')) + '</div></div>' +
+                    '<div class="ombi-cards ombi-cards-row" data-category="' + esc(section.category) + '"></div>' +
                     '</div>';
             }).join('');
 
-            content.querySelectorAll('[data-category]').forEach(function (row) {
-                api('Discover', { Category: row.getAttribute('data-category'), Count: 20 }).then(function (items) {
-                    renderCards(row, items, 'row');
-                }, function (err) {
-                    row.innerHTML = '<div class="ombi-message ombi-error">' + esc(t('Error', err.message)) + '</div>';
-                });
-            });
+            content.querySelectorAll('[data-category]').forEach(loadSection);
         }
 
         function showMine() {
@@ -1107,7 +1155,7 @@
                 content.querySelector('.ombi-requests').__ombiRows = requests;
             }, function (err) {
                 if (version === contentVersion) {
-                    showMessage(t('Error', err.message), true);
+                    showError(content, t('Error', err.message), showMine);
                 }
             });
         }
@@ -1179,7 +1227,7 @@
                 renderAllRequests();
             }, function (err) {
                 if (version === adminView.version && content.contains(list)) {
-                    list.innerHTML = '<div class="ombi-message ombi-error">' + esc(t('Error', err.message)) + '</div>';
+                    showError(list, t('Error', err.message), loadAllRequests);
                 }
             });
         }
@@ -1263,6 +1311,17 @@
                 '</div>';
         }
 
+        // Left and right move between the tabs, like in any tab list.
+        root.querySelector('.ombi-tabs').addEventListener('keydown', function (e) {
+            var step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+            var next = step && tabs[Array.prototype.indexOf.call(tabs, e.target) + step];
+            if (next) {
+                e.preventDefault();
+                e.stopPropagation();
+                next.focus();
+            }
+        });
+
         tabs.forEach(function (tab) {
             tab.addEventListener('click', function () {
                 // A search typed just before must not replace the tab half a second later.
@@ -1296,7 +1355,20 @@
         });
 
         if (state.status && !state.status.CanRequest) {
-            showMessage(state.status.Message || t('Error', ''), true);
+            var text = state.status.Message || t('Error', '');
+            if (!state.status.Temporary) {
+                showMessage(text, true);
+                return;
+            }
+            // Ombi did not answer when the web app started.
+            showError(content, text, function () {
+                showMessage(t('Loading'));
+                api('Status', { Quick: true }).then(useStatus, function () { }).then(function () {
+                    if (root.isConnected) {
+                        renderRequestsUi(root);
+                    }
+                });
+            });
             return;
         }
 
@@ -1326,13 +1398,138 @@
         });
     }
 
+    /*
+     * The browser's back button. The page and each title opened on it get a history entry with the same
+     * address. Emby's router hears about every step through the Navigation API and would show its own view
+     * again, so its handleRoute skips the steps between these entries (known by their signal). Without the
+     * Navigation API (or with Emby's replacement for it in old browsers), or if the router looks different,
+     * there are no entries and only the page's own back button and Escape work.
+     */
+    var hasHistory = typeof Navigation === 'function' && window.navigation instanceof Navigation
+        && /\[native code\]/.test(Function.prototype.toString.call(Navigation));
+
+    /** Entry id -> { base: entry below the page, item: title or null for the list }. */
+    var ownEntries = {};
+    var pushing = false;
+    var ownSteps = typeof WeakSet === 'function' ? new WeakSet() : null;
+    var router = null;
+
+    /** Emby starts its router after this script, so it is looked up when the page opens. */
+    function prepareHistory() {
+        if (!hasHistory || !ownSteps || router) {
+            return Promise.resolve();
+        }
+        return importModule('./modules/pagejs/page.js').then(function (emby) {
+            if (router || !emby || typeof emby.handleRoute !== 'function') {
+                return;
+            }
+            var handleRoute = emby.handleRoute;
+            emby.handleRoute = function (ctx, route, signal) {
+                return signal && ownSteps.has(signal) ? Promise.resolve() : handleRoute.apply(this, arguments);
+            };
+            router = emby;
+        }, function () { });
+    }
+
+    function pushHistory(current, item) {
+        if (!router || !navigation.currentEntry) {
+            return;
+        }
+        var below = navigation.currentEntry;
+        var known = ownEntries[below.id];
+        // Only from an entry of this page; otherwise the entry below is Emby's view.
+        var base = current.entries && known ? known.base : { id: below.id, key: below.key };
+        pushing = true;
+        try {
+            history.pushState({ ombiRequests: true }, '', location.href);
+        } catch (err) {
+            return;
+        } finally {
+            pushing = false;
+        }
+        ownEntries[navigation.currentEntry.id] = { base: base, item: item };
+        current.entries = ownEntries;
+        current.baseId = base.id;
+    }
+
+    /** Marks a step as ours and acts once the browser has made it, so page and history always match. */
+    function takeStep(e, action) {
+        var id = e.destination.id;
+        ownSteps.add(e.signal);
+        navigation.addEventListener('currententrychange', function () {
+            if (navigation.currentEntry.id === id) {
+                action();
+            }
+        }, { once: true });
+    }
+
+    function onNavigate(e) {
+        if (pushing) {
+            ownSteps.add(e.signal);
+            return;
+        }
+        if (e.navigationType !== 'traverse' || !navigation.currentEntry) {
+            return;
+        }
+        var to = e.destination;
+        var target = ownEntries[to.id];
+        var from = ownEntries[navigation.currentEntry.id];
+
+        if (page) {
+            if (from && to.id === page.baseId) {
+                takeStep(e, closeRequestsPage);
+            } else if (from && target) {
+                takeStep(e, function () {
+                    showEntry(target);
+                });
+            }
+            return;
+        }
+        if (!target) {
+            return;
+        }
+        if (navigation.currentEntry.id === target.base.id) {
+            // Forward again, from the view the page was opened on.
+            takeStep(e, function () {
+                showEntry(target);
+            });
+            return;
+        }
+        // Coming back from elsewhere (e.g. a title opened in Emby): the page is gone, on to the view below it.
+        var back = to.index < navigation.currentEntry.index;
+        takeStep(e, function () {
+            if (back) {
+                navigation.traverseTo(target.base.key);
+            } else if (navigation.canGoForward) {
+                navigation.forward();
+            }
+        });
+    }
+
+    function showEntry(entry) {
+        if (entry.item) {
+            showDetails(entry.item, true);
+        } else if (page && page.mainRendered) {
+            backFromDetails();
+        } else {
+            showRequestsPage(true);
+        }
+        if (page) {
+            page.baseId = entry.base.id;
+        }
+    }
+
+    if (hasHistory) {
+        navigation.addEventListener('navigate', onNavigate);
+    }
+
     var pageOpening = null;
 
     /** Counts navigations, so a page that is still opening knows the user went elsewhere. */
     var navigationCount = 0;
 
     /** Opens the (empty) page over the current Emby view and resolves with it. */
-    function openPage() {
+    function openPage(fromHistory) {
         if (page) {
             return Promise.resolve(page);
         }
@@ -1340,7 +1537,8 @@
             return pageOpening;
         }
         var navigation = navigationCount;
-        pageOpening = getCurrentView().then(function (view) {
+        pageOpening = Promise.all([getCurrentView(), prepareHistory()]).then(function (results) {
+            var view = results[0];
             pageOpening = null;
             if (page) {
                 return page;
@@ -1351,6 +1549,7 @@
 
             var element = document.createElement('div');
             element.className = 'ombi-page';
+            element.tabIndex = -1; // A click beside a control keeps the focus here, for Escape.
             var parent = view && view.parentNode ? view.parentNode : document.body;
             parent.insertBefore(element, view ? view.nextSibling : null);
 
@@ -1411,6 +1610,18 @@
             }
 
             element.innerHTML = '<div class="ombi-page-main"></div><div class="ombi-page-details hide"></div>';
+            if (fromHistory && navigation.currentEntry && ownEntries[navigation.currentEntry.id]) {
+                current.entries = ownEntries;
+                current.baseId = ownEntries[navigation.currentEntry.id].base.id;
+            }
+            element.addEventListener('keydown', function (e) {
+                // In the search field Escape clears the text first (the browser does that).
+                if (e.key === 'Escape' && !activeOverlay && !e.defaultPrevented && !(e.target.type === 'search' && e.target.value)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    goBack();
+                }
+            });
             current.main = element.querySelector('.ombi-page-main');
             current.details = element.querySelector('.ombi-page-details');
 
@@ -1422,10 +1633,14 @@
     }
 
     /** The discover/search/my requests list (menu entry). */
-    function showRequestsPage() {
-        openPage().then(function (current) {
+    function showRequestsPage(fromHistory) {
+        openPage(fromHistory).then(function (current) {
             if (!current) {
                 return;
+            }
+            // From a title that was opened from Emby's pages, or as a new page; the list itself needs no second entry.
+            if (!fromHistory && !(current.mainRendered && current.details.classList.contains('hide'))) {
+                pushHistory(current, null);
             }
             if (!current.mainRendered) {
                 renderRequestsUi(current.main);
@@ -1435,6 +1650,7 @@
             current.details.classList.add('hide');
             current.details.innerHTML = '';
             current.main.classList.remove('hide');
+            focusOn(current.main.querySelector('.ombi-tab-active, .ombi-tab'));
         });
     }
 
@@ -1707,6 +1923,15 @@
             if (e.key === 'Escape') {
                 e.stopPropagation();
                 close();
+            } else if (e.key === 'Tab') {
+                // Stays in the dialog.
+                var stops = backdrop.querySelectorAll('button:not(:disabled), input, select, textarea, iframe');
+                var first = stops[0];
+                var last = stops[stops.length - 1];
+                if (first && (!backdrop.contains(document.activeElement) || document.activeElement === (e.shiftKey ? first : last))) {
+                    e.preventDefault();
+                    (e.shiftKey ? last : first).focus();
+                }
             }
         }
         document.addEventListener('keydown', onKey, true);
@@ -1789,6 +2014,9 @@
             return;
         }
         var target = e.target.closest('.mainDrawer .navMenuOption, .mainDrawer a, .headerHomeButton, .headerBackButton, .headerSearchButton, .btnNavDrawerLogo');
+        if (target && target.classList.contains('headerBackButton') && page.entries && page.entries[navigation.currentEntry.id]) {
+            return; // Emby goes back in the history, which is handled by onNavigate.
+        }
         if (target && !target.closest('.ombi-drawer-entry')) {
             closeRequestsPage();
         }
@@ -1981,8 +2209,10 @@
                     return;
                 }
                 console.warn('[Ombi Requests] search failed:', err.message);
-                message.className = 'ombi-search-message ombi-message ombi-error';
-                message.textContent = t('Error', err.message);
+                message.className = 'ombi-search-message';
+                showError(message, t('Error', err.message), function () {
+                    update(query);
+                });
             });
         }
 

@@ -50,6 +50,13 @@ namespace OmbiRequests.Requests
 
         private static readonly TimeSpan PosterCacheDuration = TimeSpan.FromHours(12);
         private static readonly TimeSpan DetailsCacheDuration = TimeSpan.FromMinutes(2);
+
+        /// <summary>Opening "my requests" and "all requests" again, or changing the filter, does not load them each time.</summary>
+        private static readonly TimeSpan RequestListCacheDuration = TimeSpan.FromSeconds(30);
+
+        /// <summary>After this, the page of a library series still uses the known seasons, but has them loaded again.</summary>
+        private static readonly TimeSpan LibraryShowMaxAge = TimeSpan.FromHours(1);
+
         private static readonly TimeSpan ChannelShowCacheDuration = TimeSpan.FromHours(6);
         private static readonly TimeSpan TrailerCacheDuration = TimeSpan.FromHours(24);
 
@@ -324,7 +331,11 @@ namespace OmbiRequests.Requests
                 .Take(MaxSearchResults)
                 .ToList();
 
-            // The multi search has no request status, so each hit is enriched with its details.
+            // The multi search has no request status, so each hit is enriched with its details. For users who
+            // share the channel's language, series come from the cache for lists and library pages.
+            var listIdentity = await GetListIdentityAsync(identity, cancellationToken).ConfigureAwait(false);
+            var contentIdentity = await GetContentIdentityAsync(cancellationToken).ConfigureAwait(false);
+            var sharedShows = contentIdentity != null && IdentityKey(listIdentity) == IdentityKey(contentIdentity);
             using (var throttle = new SemaphoreSlim(DetailConcurrency))
             {
                 var tasks = candidates.Select(async hit =>
@@ -333,8 +344,10 @@ namespace OmbiRequests.Requests
                     try
                     {
                         var tmdbId = int.Parse(hit.id, CultureInfo.InvariantCulture);
-                        var item = await TryGetDetailsAsync(user, identity, hit.mediaType, tmdbId, cancellationToken).ConfigureAwait(false)
-                                   ?? FromSearchHit(hit);
+                        var item = await (hit.mediaType == Tv
+                                       ? SearchShowAsync(user, identity, sharedShows, tmdbId, cancellationToken)
+                                       : TryGetDetailsAsync(user, identity, Movie, tmdbId, cancellationToken)).ConfigureAwait(false)
+                                   ?? FromSearchHit(user, hit);
 
                         // Seasons, cast and keywords are loaded with the details view; keep the result list small.
                         item.Seasons = null;
@@ -350,6 +363,28 @@ namespace OmbiRequests.Requests
 
                 return (await Task.WhenAll(tasks).ConfigureAwait(false)).ToList();
             }
+        }
+
+        /// <summary>
+        /// A series among the search hits. Ombi loads all seasons from TMDb for it, which can take long: the
+        /// search waits at most <see cref="MaxShowWait"/>, the next one finds the result. Null if not known in time.
+        /// </summary>
+        private async Task<MediaItemDto> SearchShowAsync(User user, OmbiIdentity identity, bool shared, int tmdbId, CancellationToken cancellationToken)
+        {
+            var load = shared ? LoadShowAsync(tmdbId) : TryGetDetailsAsync(user, identity, Tv, tmdbId, CancellationToken.None);
+            if (await Task.WhenAny(load, Task.Delay(MaxShowWait, cancellationToken)).ConfigureAwait(false) != load)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return null;
+            }
+
+            var show = (await load.ConfigureAwait(false))?.Copy();
+            if (show != null && shared)
+            {
+                show.EmbyItemId = FindLibraryItemId(user, Tv, tmdbId, show.ImdbId, show.TvdbId);
+            }
+
+            return show;
         }
 
         public async Task<MediaItemDto> GetDetailsAsync(User user, string mediaType, int tmdbId, CancellationToken cancellationToken)
@@ -376,12 +411,12 @@ namespace OmbiRequests.Requests
         /// Short cache for Ombi's details: a search enriches up to 20 hits, and typing a longer term
         /// repeats most of them. Request states are the same for all users; a request clears the entry.
         /// </summary>
-        private async Task<T> GetCachedAsync<T>(string mediaType, int tmdbId, OmbiIdentity identity, Func<Task<T>> load)
+        private async Task<T> GetCachedAsync<T>(string mediaType, int tmdbId, OmbiIdentity identity, Func<Task<T>> load, TimeSpan? maxAge = null)
             where T : class
         {
             // Per Ombi user: Ombi answers in the language of the user.
             var key = mediaType + ":" + tmdbId.ToString(CultureInfo.InvariantCulture) + ":" + IdentityKey(identity);
-            if (detailsCache.TryGetValue(key, out var cached) && DateTime.UtcNow - cached.Item2 < DetailsCacheDuration && cached.Item1 is T value)
+            if (detailsCache.TryGetValue(key, out var cached) && DateTime.UtcNow - cached.Item2 < (maxAge ?? DetailsCacheDuration) && cached.Item1 is T value)
             {
                 return value;
             }
@@ -430,10 +465,28 @@ namespace OmbiRequests.Requests
             RequestChanged?.Invoke(this, new RequestChangedEventArgs(mediaType, tmdbId, details, withdrawn));
         }
 
+        /// <summary>Ombi's requests for showing them. Decisions about a request always load them fresh.</summary>
+        private Task<RequestsPage<MovieRequest>> GetShownMovieRequestsAsync(OmbiIdentity identity, CancellationToken cancellationToken) =>
+            GetCachedAsync(RequestListKey + Movie, 0, identity, () => ombi.GetMovieRequestsAsync(identity, MaxAllRequests, cancellationToken), RequestListCacheDuration);
+
+        private Task<RequestsPage<ChildRequest>> GetShownTvRequestsAsync(OmbiIdentity identity, CancellationToken cancellationToken) =>
+            GetCachedAsync(RequestListKey + Tv, 0, identity, () => ombi.GetTvRequestsAsync(identity, MaxAllRequests, cancellationToken), RequestListCacheDuration);
+
+        private const string RequestListKey = "requests-";
+
+        private void ForgetRequestLists()
+        {
+            Interlocked.Increment(ref cacheGeneration);
+            foreach (var key in detailsCache.Keys.Where(k => k.StartsWith(RequestListKey, StringComparison.Ordinal)).ToList())
+            {
+                detailsCache.TryRemove(key, out _);
+            }
+        }
+
         private void ForgetDetails(string mediaType, int tmdbId)
         {
             // Loads that are running now saw the old state: they must not store it (see cacheGeneration).
-            Interlocked.Increment(ref cacheGeneration);
+            ForgetRequestLists();
             var prefix = mediaType + ":" + tmdbId.ToString(CultureInfo.InvariantCulture) + ":";
             foreach (var key in detailsCache.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).ToList())
             {
@@ -458,9 +511,9 @@ namespace OmbiRequests.Requests
         /// episodes from TMDb for it, so it is kept for some hours; a request through the plugin clears it.
         /// If Ombi fails, the last known one is used, and it is asked again after an hour at the earliest.
         /// </summary>
-        public async Task<MediaItemDto> GetChannelShowAsync(int tmdbId, CancellationToken cancellationToken)
+        public async Task<MediaItemDto> GetChannelShowAsync(int tmdbId, CancellationToken cancellationToken, TimeSpan? maxAge = null)
         {
-            if (channelShowCache.TryGetValue(tmdbId, out var cached) && DateTime.UtcNow - cached.Item2 < ChannelShowCacheDuration)
+            if (channelShowCache.TryGetValue(tmdbId, out var cached) && DateTime.UtcNow - cached.Item2 < (maxAge ?? ChannelShowCacheDuration))
             {
                 return cached.Item1;
             }
@@ -618,9 +671,9 @@ namespace OmbiRequests.Requests
         }
 
         /// <summary>The series' details from the cache or Ombi; null if Ombi fails. Never throws.</summary>
-        private Task<MediaItemDto> LoadShowAsync(int tmdbId)
+        private Task<MediaItemDto> LoadShowAsync(int tmdbId, TimeSpan? maxAge = null)
         {
-            if (channelShowCache.TryGetValue(tmdbId, out var cached) && DateTime.UtcNow - cached.Item2 < ChannelShowCacheDuration)
+            if (channelShowCache.TryGetValue(tmdbId, out var cached) && DateTime.UtcNow - cached.Item2 < (maxAge ?? ChannelShowCacheDuration))
             {
                 return Task.FromResult(cached.Item1);
             }
@@ -634,7 +687,7 @@ namespace OmbiRequests.Requests
                         await showThrottle.WaitAsync().ConfigureAwait(false);
                         try
                         {
-                            return await GetChannelShowAsync(tmdbId, CancellationToken.None).ConfigureAwait(false);
+                            return await GetChannelShowAsync(tmdbId, CancellationToken.None, maxAge).ConfigureAwait(false);
                         }
                         catch (Exception ex)
                         {
@@ -1036,8 +1089,8 @@ namespace OmbiRequests.Requests
         public async Task<List<UserRequestDto>> GetMyRequestsAsync(User user, CancellationToken cancellationToken)
         {
             var identity = await GetIdentityAsync(user, cancellationToken).ConfigureAwait(false);
-            var moviesTask = ombi.GetMovieRequestsAsync(identity, MaxAllRequests, cancellationToken);
-            var showsTask = ombi.GetTvRequestsAsync(identity, MaxAllRequests, cancellationToken);
+            var moviesTask = GetShownMovieRequestsAsync(identity, cancellationToken);
+            var showsTask = GetShownTvRequestsAsync(identity, cancellationToken);
 
             // One failing list (movies or series) should not hide the other one.
             var movies = await TryGetRequestsAsync(moviesTask, "movie").ConfigureAwait(false);
@@ -1353,12 +1406,14 @@ namespace OmbiRequests.Requests
                    && date.Date <= DateTime.UtcNow.Date;
         }
 
-        private MediaItemDto FromSearchHit(MultiSearchResult hit)
+        private MediaItemDto FromSearchHit(User user, MultiSearchResult hit)
         {
+            var tmdbId = int.Parse(hit.id, CultureInfo.InvariantCulture);
             return new MediaItemDto
             {
                 MediaType = hit.mediaType,
-                TmdbId = int.Parse(hit.id, CultureInfo.InvariantCulture),
+                TmdbId = tmdbId,
+                EmbyItemId = FindLibraryItemId(user, hit.mediaType, tmdbId, null, null),
                 Title = hit.title,
                 Overview = hit.overview,
                 PosterUrl = ImageUrl(hit.poster, "w342"),

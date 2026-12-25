@@ -2,7 +2,7 @@
 
 Ombi Requests is an Emby Server plugin that lets users request movies and series through [Ombi](https://ombi.io) without leaving Emby. In the Emby web app it adds a "Requests" page to the side menu (discover lists, search, title details, "My requests" and, for Ombi admins, "All requests") and a request section below Emby's search field. In all other Emby apps (TV, mobile, Theater) it adds a "Requests" channel in which a movie or series is requested by marking it as a favorite. Every request is made as the user's own Ombi account, so Ombi's permissions, quotas and auto-approval apply. Users never see the name "Ombi".
 
-Version 0.9.2.
+Version 0.9.3.
 
 ## Contents
 
@@ -104,6 +104,7 @@ This is an independent community project. It is not affiliated with, endorsed by
 | **All Emby apps** (TV, mobile, Theater, web) | A channel "Requests" under *My media* with Ombi's discover lists as folders. The admin chooses which lists and which request states it shows (e.g. without titles that are already available). A title may be in several folders; Emby's search still shows it once. Folders without visible titles (e.g. everything is in Emby already) are hidden until there is something to request again. Movies and series open Emby's usual details page with background picture and, where Ombi has one, a trailer. Series have no seasons or episodes there: the heart requests the whole series, single seasons and episodes are requested in the web app. A movie or series is requested by marking it as **favorite (heart)**; Emby then shows a message with the result. A banner on the poster shows the state ("Not in Emby yet / Favorite it to request", "Requested", "Approved", ...); the description contains only the plot. The folders **"All movies"** and **"All series"** let Emby's search in all apps find titles that are not in Emby yet. |
 | **Library pages (browser)** | On a library series: **"Request missing episodes (n)"** when Ombi knows episodes that are neither in Emby nor requested. It opens the details page with season and episode selection. On movies, series, seasons and episodes: **"Report a problem"** with category, subject and description. The report goes to Ombi's issues as the user and is only offered when issues are enabled in Ombi. |
 | **"Now available" messages** | When a request becomes available, the requester gets an Emby message ("Now available": *"Dune" is now available in Emby.*). Users who are offline get it the next time they open an Emby app. |
+| **Back button and keyboard** | The browser's back and forward buttons move between a title and the list, and out of the requests page again. Escape goes one step back, the arrow keys move between the tabs, and going back returns to the title that was opened. Lists that fail to load offer *Try again*. |
 | **Quota** | If Ombi limits the user's requests, the requests page shows e.g. "3 of 10 movie requests left", and the confirmation after a request names the remaining ones. Without limits nothing is shown. |
 | **Withdrawing** | *My requests* offers *Withdraw* for requests that wait for approval, and also for approved ones that are not available yet when **Also withdraw approved requests** is on (the server decides this per request, field `CanWithdraw`). In the channel, removing the heart withdraws a request that was made with the heart. See [Several users want the same title](#several-users-want-the-same-title). |
 | **All requests (Ombi admins)** | For users whose mapped Ombi user has the role Admin or PowerUser in Ombi: the requests of all users, with a text filter (title, user), a status filter (All except available, Waiting for approval, Approved, Denied, Available, All incl. available) and a sort order (Newest first, Oldest first, Title A–Z, Requested by, Status). Each row shows who requested the title and who else wants it. *Approve* for waiting and denied requests, *Deny* (optional reason) for waiting and also for already approved ones, *Delete* (asks "Really delete?") for all. Available requests are only loaded when selected. |
@@ -122,7 +123,7 @@ Users without a match cannot request ("Requests are not enabled for your account
 
 ### Admin rights come from Ombi
 
-*All requests* (approve, deny, delete) is available to users whose mapped Ombi user has the role **Admin** or **PowerUser** in Ombi, as in Ombi itself. Whether someone is an Emby administrator does not matter. The role is checked on every call; changes in Ombi take effect within about 5 minutes (the plugin keeps Ombi's user list that long). Only the plugin's settings page is reserved for Emby administrators, because Emby manages it.
+*All requests* (approve, deny, delete) is available to users whose mapped Ombi user has the role **Admin** or **PowerUser** in Ombi, as in Ombi itself. Whether someone is an Emby administrator does not matter. The role is checked on every call; changes in Ombi take effect within a few minutes of use (the plugin keeps Ombi's user list that long). Only the plugin's settings page is reserved for Emby administrators, because Emby manages it.
 
 Because these rights follow the mapping, keep it correct: an Emby user mapped to an Ombi admin can manage all requests.
 
@@ -211,6 +212,8 @@ States are Not requested, Requested, Approved, Partially available, Available an
 - At most **4 calls** go to Ombi at the same time, at most 3 of them for lists and series details, so quick calls (users, quotas, requests) do not wait for slow ones. Further calls wait.
 - Reads are retried after 1 and 3 seconds (or after the proxy's `Retry-After`, at most 10 seconds) when Ombi or a reverse proxy in front of it answers **HTTP 429, 502, 503 or 504** (e.g. right after a restart, or because of a limit on parallel connections). Requests, approvals, denials and deletions are never sent twice.
 - **Redirects are not followed**, because they would carry the API key to wherever they point. A redirecting Ombi URL is reported in the settings ("Connection", "Last error") with the target address; enter that address instead.
+- *My requests* and *All requests* are kept for 30 seconds; a request, withdrawal or decision through the plugin loads them again.
+- A search waits at most 2 seconds for the details of series that are not known yet; they are shown without year and state then and are complete in the next search. Pages of library series use the known seasons (loaded again after an hour) to count missing episodes.
 - The requests page keeps list pages fresh for 15 minutes. After that it shows the stored version for up to a day right away and loads a new one in the background, also after a request (the title's new state is shown at once). Users whose Ombi language is the configured one share the lists with the channel, and the plugin loads them 15 seconds after the start and every 3 hours, so usually nobody waits. For series in the library whose episodes were not checked yet, the page waits at most 2 seconds; the check continues in the background. The channel only takes pages that are at most 15 minutes old. A request through the plugin drops the cached pages and details of that title.
 
 ### "All movies" and "All series"
@@ -389,7 +392,8 @@ The web app UI hooks into internals of Emby's web client. If an Emby update chan
 - the search field `.searchfields-txtSearch` inside `.searchContainer` (desktop) or `.searchFields` (TV layout);
 - the header buttons `.headerHomeButton`, `.headerBackButton`, `.headerSearchButton` and `.btnNavDrawerLogo`, which close the requests page;
 - the play button classes hidden in channel views (`.btnPlay`, `.btnResume`, `.btnShuffle`, `.btnQueue`, `.btnPlaystate`, `.btnSyncDownload`, `emby-playstatebutton`, `data-action="play"` etc.);
-- `Emby.importModule` with the modules `viewmanager`, `approuter`, `navdrawer` and `toast`, and `window.ApiClient`.
+- `Emby.importModule` with the modules `viewmanager`, `approuter`, `navdrawer`, `pagejs` and `toast`, and `window.ApiClient`.
+- The router's `handleRoute` in `pagejs`: the requests page has its own browser history entries, and the plugin wraps the function so Emby ignores steps between them. Without it (or without the browser's Navigation API) the page works, but the browser's back button leaves it.
 
 **Load the script automatically** relies on Emby's server option `DashboardSourcePath`, its `dashboard-ui` folder and the web resources inside `Emby.Web.dll`. If an Emby version changes them, the copy cannot be built and Emby keeps its original web app; the reverse proxy still works.
 

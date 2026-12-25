@@ -31,7 +31,20 @@ var allRequests = [
   { MediaType: 'movie', RequestId: 33, TmdbId: 3, Title: 'Alien', Year: 1979, Status: 'Denied', DeniedReason: 'Nein', RequestedBy: 'Tom', RequestedDate: '2026-10-15' }];
 var availableRequest = { MediaType: 'movie', RequestId: 44, TmdbId: 4, Title: 'Brazil', Year: 1985, Status: 'Available', RequestedBy: 'Anna', RequestedDate: '2026-09-01' };
 var adminUrls = [];
+var failDiscover = true;
+// Emby's router: listens before the plugin does, and shows its view again for every step it handles.
+var routerSteps = [];
+var listIndex = 0;
+var router = { handleRoute: function (ctx) { routerSteps.push(ctx.type); return Promise.resolve(); } };
+if (window.navigation) {
+  navigation.addEventListener('navigate', function (e) {
+    if (e.canIntercept) {
+      e.intercept({ handler: function () { return router.handleRoute({ type: e.navigationType }, {}, e.signal); }, focusReset: 'manual', scroll: 'manual' });
+    }
+  });
+}
 window.Emby = { importModule: function (p) {
+  if (p.indexOf('pagejs') >= 0) return Promise.resolve({ default: router });
   if (p.indexOf('viewmanager') >= 0) return Promise.resolve({ default: { currentView: function () { return document.getElementById('v'); } } });
   if (p.indexOf('toast') >= 0) return Promise.resolve({ default: function (text) { calls.push('toast:' + text); } });
   return Promise.reject(new Error('n/a')); } };
@@ -48,7 +61,9 @@ window.ApiClient = {
       var list = url.indexOf('IncludeAvailable=true') >= 0 ? allRequests.concat([availableRequest]) : allRequests;
       return ok(JSON.parse(JSON.stringify(list)));
     }
-    if (url.indexOf('OmbiRequests/Discover') === 0) return ok([]);
+    if (url.indexOf('OmbiRequests/Discover') === 0) {
+      return failDiscover ? Promise.reject(new Error('down')) : ok([{ MediaType: 'tv', TmdbId: 1399, Title: 'GoT', Status: 'None' }]);
+    }
     if (url.indexOf('OmbiRequests/LibraryItem') === 0) {
       return ok({ MediaType: 'tv', TmdbId: 1399, Title: 'GoT', MissingEpisodes: 5, CanReportIssue: true, IssueCategories: [{ Id: 1, Name: 'Ton' }, { Id: 2, Name: 'Untertitel' }] });
     }
@@ -80,6 +95,13 @@ function expect(label, actual, expected) {
   failed += ok ? 0 : 1;
   lines.push((ok ? 'OK   ' : 'FAIL ') + label + ': ' + actual + (ok ? '' : ' (expected ' + expected + ')'));
   document.getElementById('result').textContent = lines.join('\n');
+}
+// Steps through the history take a moment: the step runs again until it is done or was tried often enough.
+// The test clock (virtual time) runs ahead of the browser, so this also uses up a little real time.
+function waiting(isDone) {
+  if (isDone() || retries >= 30) return false;
+  for (var n = 0, x = 0; n < 3e7; n++) { x += n % 7; }
+  return x > 0;
 }
 function q(sel) { return document.querySelector(sel); }
 function qa(sel) { return document.querySelectorAll(sel).length; }
@@ -237,6 +259,61 @@ var steps = [
     q('.drawer-home').click();
     expect('both back after closing', getComputedStyle(q('.backdropContainer')).display + ' ' + q('.skinHeader').classList.contains('semiTransparent'), 'block true');
     expect('darkened background back after closing', q('.backgroundContainer').classList.contains('withBackdrop'), true);
+    expect('status kept for the next start, without names', JSON.parse(localStorage.getItem('ombirequests-status-u1')).CanRequest + ' ' + JSON.parse(localStorage.getItem('ombirequests-status-u1')).OmbiUser, 'true null');
+    q('.ombi-drawer-entry').click();
+  },
+  function () {
+    expect('failed lists offer to try again', qa('.ombi-retry') > 0 && qa('.ombi-retry') === qa('[data-category]'), true);
+    failDiscover = false;
+    q('.ombi-retry').click();
+  },
+  function () {
+    expect('trying again loads the list', q('[data-category] .ombi-card-title').textContent, 'GoT');
+    expect('no year, no separator', q('[data-category] .ombi-card-sub').textContent, 'Serien');
+    routerSteps.length = 0;
+    listIndex = navigation.currentEntry.index;
+    q('[data-category] .ombi-card').focus();
+    q('[data-category] .ombi-card').click();
+  },
+  function () {
+    expect('details have the focus', document.activeElement.className, 'ombi-back');
+    history.back();
+  },
+  function () {
+    if (waiting(function () { return q('.ombi-page-details').classList.contains('hide'); })) return false;
+    expect('browser back: from the title to the list', !!q('.ombi-page') && q('.ombi-page-details').classList.contains('hide'), true);
+    expect('focus is on the title again', document.activeElement.className, 'ombi-card');
+    history.forward();
+  },
+  function () {
+    if (waiting(function () { return !q('.ombi-page-details').classList.contains('hide'); })) return false;
+    expect('browser forward: the title again', !q('.ombi-page-details').classList.contains('hide'), true);
+    q('.ombi-back').click();
+  },
+  function () {
+    if (waiting(function () { return q('.ombi-page-details').classList.contains('hide'); })) return false;
+    expect('own back button', q('.ombi-page-details').classList.contains('hide'), true);
+  },
+  function () {
+    if (waiting(function () { return navigation.currentEntry.index === listIndex; })) return false;
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  },
+  function () {
+    if (waiting(function () { return !q('.ombi-page'); })) return false;
+    expect('Escape closes the page', !q('.ombi-page'), true);
+    expect('Emby noticed none of these steps', routerSteps.join() || 'none', 'none');
+    q('.ombi-drawer-entry').click();
+  },
+  function () {
+    q('.drawer-home').click();
+    showView('#!/elsewhere');
+  },
+  function () { history.back(); },
+  function () { },
+  function () {
+    if (waiting(function () { return routerSteps.join() === 'push,traverse'; })) return false;
+    expect('back from elsewhere skips the closed page', !q('.ombi-page') + ' ' + location.hash, 'true #!/item?id=lib-series&serverId=s1');
+    expect('Emby shows its view for that once', routerSteps.join(), 'push,traverse');
     expect('script errors', window.__errors.join(' | ') || 'none', 'none');
     lines.push(failed === 0 ? 'ALL PASSED' : failed + ' FAILED');
     document.getElementById('result').textContent = lines.join('\n');

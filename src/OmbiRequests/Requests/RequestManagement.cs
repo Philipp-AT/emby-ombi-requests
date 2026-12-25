@@ -318,8 +318,8 @@ namespace OmbiRequests.Requests
         /// </summary>
         public async Task<List<AdminRequestDto>> GetAllRequestsAsync(bool includeAvailable, CancellationToken cancellationToken)
         {
-            var movies = (await ombi.GetMovieRequestsAsync(null, MaxAllRequests, cancellationToken).ConfigureAwait(false))?.collection ?? new List<MovieRequest>();
-            var seasons = (await ombi.GetTvRequestsAsync(null, MaxAllRequests, cancellationToken).ConfigureAwait(false))?.collection ?? new List<ChildRequest>();
+            var movies = (await GetShownMovieRequestsAsync(null, cancellationToken).ConfigureAwait(false))?.collection ?? new List<MovieRequest>();
+            var seasons = (await GetShownTvRequestsAsync(null, cancellationToken).ConfigureAwait(false))?.collection ?? new List<ChildRequest>();
 
             // (request, Ombi user and alias of the requester)
             var rows = movies
@@ -520,6 +520,7 @@ namespace OmbiRequests.Requests
         {
             if (tmdbId <= 0)
             {
+                ForgetRequestLists();
                 return null;
             }
 
@@ -552,8 +553,12 @@ namespace OmbiRequests.Requests
             var dto = new LibraryItemDto { MediaType = target.MediaType, TmdbId = target.TmdbId, Title = target.Title };
             if (target.MediaType == Tv && target.TmdbId > 0)
             {
-                var identity = await GetIdentityAsync(user, cancellationToken).ConfigureAwait(false);
-                var details = await TryGetDetailsAsync(user, identity, Tv, target.TmdbId, cancellationToken).ConfigureAwait(false);
+                await GetIdentityAsync(user, cancellationToken).ConfigureAwait(false);
+
+                // Every page of the series, its seasons and episodes asks for this. A known answer is used
+                // at once; an older one is loaded again for the next page.
+                var load = LoadShowAsync(target.TmdbId, LibraryShowMaxAge);
+                var details = !load.IsCompleted && channelShowCache.TryGetValue(target.TmdbId, out var known) ? known.Item1 : await load.ConfigureAwait(false);
                 dto.MissingEpisodes = details?.Seasons?
                     .SelectMany(s => s.Episodes ?? new List<EpisodeDto>())
                     .Count(e => e.Status == nameof(MediaStatus.None)) ?? 0;
