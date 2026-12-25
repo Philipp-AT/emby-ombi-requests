@@ -165,9 +165,37 @@ namespace OmbiRequests.Tests
                 return Fake.Create<MediaBrowser.Controller.Library.ILibraryManager, LibraryProxy>();
             }
 
+            if (type == typeof(MediaBrowser.Controller.Channels.IChannelManager))
+            {
+                return Fake.Create<MediaBrowser.Controller.Channels.IChannelManager, ChannelManagerProxy>();
+            }
+
             return type == typeof(MediaBrowser.Controller.Library.IUserManager)
                 ? Fake.Create<MediaBrowser.Controller.Library.IUserManager, UserManagerProxy>()
                 : Fake.Empty(method.ReturnType);
+        }
+    }
+
+    /// <summary>Reads the channel like Emby: a folder, then the folders in it, down to the given level.</summary>
+    public class ChannelManagerProxy : DispatchProxy
+    {
+        public static readonly List<string> Folders = new List<string>();
+
+        protected override object Invoke(MethodInfo method, object[] args)
+        {
+            return method.Name == "RefreshChannelContent"
+                ? ReadAsync((MediaBrowser.Controller.Channels.IChannel)args[0], null, 1, (int)args[1])
+                : Fake.Empty(method.ReturnType);
+        }
+
+        private static async Task ReadAsync(MediaBrowser.Controller.Channels.IChannel channel, string folder, int level, int maxLevel)
+        {
+            Folders.Add(folder ?? "(root)");
+            var items = await channel.GetChannelItems(new MediaBrowser.Controller.Channels.InternalChannelItemQuery { FolderId = folder }, System.Threading.CancellationToken.None);
+            foreach (var child in items.Items.Where(i => level < maxLevel && i.Type == MediaBrowser.Controller.Channels.ChannelItemType.Folder))
+            {
+                await ReadAsync(channel, child.Id, level + 1, maxLevel);
+            }
         }
     }
 
@@ -186,6 +214,9 @@ namespace OmbiRequests.Tests
 
         /// <summary>The requests channel's entity, if the test registers it; its items are those of <see cref="ByExternalId"/>.</summary>
         public static BaseItem ChannelEntity { get; set; }
+
+        /// <summary>Number of item queries.</summary>
+        public static int Queries { get; set; }
 
         protected override object Invoke(MethodInfo method, object[] args)
         {
@@ -223,6 +254,7 @@ namespace OmbiRequests.Tests
                 return Fake.Empty(method.ReturnType);
             }
 
+            Queries++;
             var query = (InternalItemsQuery)args[0];
             if (ChannelEntity != null && query.AncestorIds != null && query.AncestorIds.Contains(ChannelEntity.InternalId))
             {

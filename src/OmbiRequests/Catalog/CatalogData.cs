@@ -53,6 +53,11 @@ namespace OmbiRequests.Catalog
         /// <summary>True once the trailer was looked up (also when there is none).</summary>
         public bool TrailerChecked { get; set; }
 
+        /// <summary>How often the lookup of trailer and background failed in a row, and when it is tried again.</summary>
+        public int LookupFailures { get; set; }
+
+        public DateTime? NextLookupUtc { get; set; }
+
         /// <summary>
         /// Ombi's state when the title was loaded. Only used for series in the library: Ombi knows
         /// whether seasons are missing, the library lookup does not.
@@ -90,12 +95,22 @@ namespace OmbiRequests.Catalog
             ListedStatus != Status || ListedPoster != PosterUrl || ListedTrailer != TrailerUrl || ListedBackdrop != BackdropUrl;
 
         /// <summary>Notes what Emby got, see <see cref="HasUnlistedChanges"/>.</summary>
-        public void MarkListed()
+        /// <param name="delivered">The entry as it was when the channel item was built.</param>
+        public void MarkListed(CatalogEntry delivered)
         {
-            ListedStatus = Status;
-            ListedPoster = PosterUrl;
-            ListedTrailer = TrailerUrl;
-            ListedBackdrop = BackdropUrl;
+            ListedStatus = delivered.Status;
+            ListedPoster = delivered.PosterUrl;
+            ListedTrailer = delivered.TrailerUrl;
+            ListedBackdrop = delivered.BackdropUrl;
+        }
+
+        public CatalogEntry Copy() => (CatalogEntry)MemberwiseClone();
+
+        /// <summary>A title whose lookup keeps failing waits a day, then a week, then a month.</summary>
+        public void LookupFailed(DateTime now)
+        {
+            LookupFailures++;
+            NextLookupUtc = now.AddDays(LookupFailures == 1 ? 1 : LookupFailures == 2 ? 7 : 30);
         }
 
         public static CatalogEntry From(MediaItemDto item, DateTime now)

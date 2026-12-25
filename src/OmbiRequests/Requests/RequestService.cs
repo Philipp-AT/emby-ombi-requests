@@ -23,9 +23,6 @@ namespace OmbiRequests.Requests
         }
     }
 
-    /// <summary>
-    /// Everything the web UI, the channel and the favorite handler do with Ombi, mapped to plugin DTOs.
-    /// </summary>
     /// <summary>Part of a list loaded by <see cref="RequestService.LoadListRangeAsync"/>.</summary>
     public class ListRange
     {
@@ -33,8 +30,14 @@ namespace OmbiRequests.Requests
 
         /// <summary>True if the list has no more titles (or failed after some), so loading further is pointless.</summary>
         public bool Ended { get; set; }
+
+        /// <summary>A page after the first one failed: the titles are only the beginning of the list.</summary>
+        public bool Incomplete { get; set; }
     }
 
+    /// <summary>
+    /// Everything the web UI, the channel and the favorite handler do with Ombi, mapped to plugin DTOs.
+    /// </summary>
     public partial class RequestService
     {
         public const string Movie = "movie";
@@ -42,7 +45,6 @@ namespace OmbiRequests.Requests
 
         private const string TmdbImageBase = "https://image.tmdb.org/t/p/";
         private const int MaxSearchResults = 20;
-        private const int MaxRequestsPerList = 250;
         private const int MaxCast = 20;
         private const int ListPageSize = 20;
 
@@ -50,6 +52,9 @@ namespace OmbiRequests.Requests
         private static readonly TimeSpan DetailsCacheDuration = TimeSpan.FromMinutes(2);
         private static readonly TimeSpan ChannelShowCacheDuration = TimeSpan.FromHours(6);
         private static readonly TimeSpan TrailerCacheDuration = TimeSpan.FromHours(24);
+
+        /// <summary>Series whose details just failed (e.g. hundreds of seasons, too slow) are not asked for again this long.</summary>
+        private static readonly TimeSpan FailedShowPause = TimeSpan.FromHours(1);
 
         /// <summary>
         /// Raised by every request, withdrawal or decision. A load that started before must not put the old
@@ -59,6 +64,8 @@ namespace OmbiRequests.Requests
 
         private readonly ConcurrentDictionary<string, Tuple<object, DateTime>> detailsCache = new ConcurrentDictionary<string, Tuple<object, DateTime>>();
         private readonly ConcurrentDictionary<int, Tuple<MediaItemDto, DateTime>> channelShowCache = new ConcurrentDictionary<int, Tuple<MediaItemDto, DateTime>>();
+        private readonly ConcurrentDictionary<int, DateTime> failedShows = new ConcurrentDictionary<int, DateTime>();
+
         /// <summary>"movie:603" → trailer, background, time of the lookup.</summary>
         private readonly ConcurrentDictionary<string, Tuple<string, string, DateTime>> trailerCache = new ConcurrentDictionary<string, Tuple<string, string, DateTime>>();
 
@@ -67,7 +74,17 @@ namespace OmbiRequests.Requests
         /// <summary>Pages of Ombi's discover lists, see <see cref="CachedPageAsync"/>.</summary>
         private readonly ConcurrentDictionary<string, CachedPage> listPages = new ConcurrentDictionary<string, CachedPage>();
         private static readonly TimeSpan ListPageFresh = TimeSpan.FromMinutes(15);
-        private static readonly TimeSpan ListPageMaxAge = TimeSpan.FromHours(6);
+        private static readonly TimeSpan ListPageMaxAge = TimeSpan.FromHours(24);
+
+        /// <summary>Longest wait of the requests page for series it knows nothing about yet.</summary>
+        private static readonly TimeSpan MaxShowWait = TimeSpan.FromSeconds(2);
+
+        /// <summary>The lists of the requests page (client.js, DISCOVER_SECTIONS).</summary>
+        private static readonly string[] PageLists = { "movie:popular", "tv:trending", "movie:nowplaying", "movie:upcoming", "tv:popular" };
+
+        /// <summary>Series details being loaded for the lists, each once for all callers.</summary>
+        private readonly Dictionary<int, Task<MediaItemDto>> showLoads = new Dictionary<int, Task<MediaItemDto>>();
+        private readonly SemaphoreSlim showThrottle = new SemaphoreSlim(DetailConcurrency);
         private const int DetailConcurrency = 5;
 
         private readonly OmbiClient ombi;
@@ -98,9 +115,11 @@ namespace OmbiRequests.Requests
             this.logger = logger;
         }
 
-        /// <summary>Raised after Ombi accepted a request (e.g. to refresh the channel's status banners).</summary>
         /// <summary>Raised after a request was made, withdrawn, approved or denied, with the title's state right after it.</summary>
         public event EventHandler<RequestChangedEventArgs> RequestChanged;
+
+        /// <summary>What is in Emby's libraries; shared with the catalog, so it is read once for both.</summary>
+        internal LibraryIndex LibraryIndex => libraryIndex;
 
         public bool IsGerman => Localization.IsGerman(getConfig().Language, serverConfig.Configuration.UICulture);
 
@@ -187,6 +206,57 @@ namespace OmbiRequests.Requests
             }
         }
 
+        /// <summary>
+        /// Ombi's lists differ between users only by language. Users with the language of the channel
+        /// therefore share its lists, which are always loaded, instead of waiting for their own.
+        /// </summary>
+        private async Task<OmbiIdentity> GetListIdentityAsync(OmbiIdentity identity, CancellationToken cancellationToken)
+        {
+            if (identity == null)
+            {
+                return null;
+            }
+
+            var content = await GetContentIdentityAsync(cancellationToken).ConfigureAwait(false);
+            if (content == null || content.UserName == identity.UserName)
+            {
+                return identity;
+            }
+
+            var users = await ombi.GetUsersAsync(cancellationToken).ConfigureAwait(false);
+            var user = users.FirstOrDefault(u => identity.UserName != null && u.userName == identity.UserName);
+            if (user == null || string.IsNullOrWhiteSpace(user.language))
+            {
+                // Without Ombi account or own language: like the channel.
+                return content;
+            }
+
+            return string.Equals(PrimaryLanguage(user.language), LanguageCode, StringComparison.OrdinalIgnoreCase) ? content : identity;
+        }
+
+        /// <summary>Loads the lists of the requests page ahead, so nobody has to wait for them.</summary>
+        public async Task WarmUpAsync(CancellationToken cancellationToken)
+        {
+            var config = getConfig();
+            if (!config.IsConfigured || !config.EnableWebIntegration)
+            {
+                return;
+            }
+
+            var identity = await GetContentIdentityAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var list in PageLists)
+            {
+                try
+                {
+                    await DiscoverAsync(null, identity, list, 2 * ListPageSize, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OmbiException ex)
+                {
+                    logger.Debug("Loading the list {0} ahead failed: {1}", list, ex.Message);
+                }
+            }
+        }
+
         private static string PrimaryLanguage(string code) => (code ?? string.Empty).Trim().Split('-', '_')[0];
 
         /// <summary>
@@ -204,7 +274,7 @@ namespace OmbiRequests.Requests
             return identity?.CanManageRequests == true;
         }
 
-        public async Task<StatusDto> GetStatusAsync(User user, CancellationToken cancellationToken)
+        public async Task<StatusDto> GetStatusAsync(User user, CancellationToken cancellationToken, bool withQuotas = true)
         {
             var config = getConfig();
             var status = new StatusDto
@@ -223,11 +293,15 @@ namespace OmbiRequests.Requests
                 status.OmbiUser = identity.DisplayName;
                 status.CanRequest = true;
                 status.IsAdmin = identity.CanManageRequests;
-                status.Quotas = await GetQuotasAsync(identity, cancellationToken).ConfigureAwait(false);
+                if (withQuotas)
+                {
+                    status.Quotas = await GetQuotasAsync(identity, cancellationToken).ConfigureAwait(false);
+                }
             }
             catch (Exception ex) when (ex is UserFacingException || ex is OmbiException)
             {
                 status.Message = DescribeForUser(ex);
+                status.Temporary = ex is OmbiException;
             }
 
             return status;
@@ -329,6 +403,33 @@ namespace OmbiRequests.Requests
             return loaded;
         }
 
+        /// <summary>
+        /// Tells the channel about the new state and puts it into the stored list pages, so the requests
+        /// page shows it at once and does not have to wait for Ombi's lists.
+        /// </summary>
+        private void OnRequestChanged(string mediaType, int tmdbId, MediaItemDto details, bool withdrawn = false)
+        {
+            foreach (var page in listPages.ToList())
+            {
+                var item = page.Value.Items.FirstOrDefault(i => i.MediaType == mediaType && i.TmdbId == tmdbId);
+                if (item == null)
+                {
+                    continue;
+                }
+
+                if (details != null)
+                {
+                    item.Status = details.Status;
+                }
+                else
+                {
+                    listPages.TryRemove(page.Key, out _);
+                }
+            }
+
+            RequestChanged?.Invoke(this, new RequestChangedEventArgs(mediaType, tmdbId, details, withdrawn));
+        }
+
         private void ForgetDetails(string mediaType, int tmdbId)
         {
             // Loads that are running now saw the old state: they must not store it (see cacheGeneration).
@@ -339,14 +440,15 @@ namespace OmbiRequests.Requests
                 detailsCache.TryRemove(key, out _);
             }
 
-            foreach (var page in listPages.Where(p => p.Value.Items.Any(i => i.MediaType == mediaType && i.TmdbId == tmdbId)).Select(p => p.Key).ToList())
+            foreach (var page in listPages.Values.Where(p => p.Items.Any(i => i.MediaType == mediaType && i.TmdbId == tmdbId)))
             {
-                listPages.TryRemove(page, out _);
+                page.Outdated = true;
             }
 
             if (mediaType == Tv)
             {
                 channelShowCache.TryRemove(tmdbId, out _);
+                failedShows.TryRemove(tmdbId, out _);
             }
         }
 
@@ -354,6 +456,7 @@ namespace OmbiRequests.Requests
         /// A series with its seasons, to tell whether a listed series in Emby is complete (see
         /// <see cref="RefineSeriesAvailabilityAsync"/>) and for its trailer. Ombi fetches all seasons and
         /// episodes from TMDb for it, so it is kept for some hours; a request through the plugin clears it.
+        /// If Ombi fails, the last known one is used, and it is asked again after an hour at the earliest.
         /// </summary>
         public async Task<MediaItemDto> GetChannelShowAsync(int tmdbId, CancellationToken cancellationToken)
         {
@@ -362,9 +465,26 @@ namespace OmbiRequests.Requests
                 return cached.Item1;
             }
 
+            if (failedShows.TryGetValue(tmdbId, out var failed) && DateTime.UtcNow - failed < FailedShowPause)
+            {
+                return cached?.Item1;
+            }
+
             var identity = await GetContentIdentityAsync(cancellationToken).ConfigureAwait(false);
             var generation = Interlocked.Read(ref cacheGeneration);
-            var show = await GetDetailsAsync(null, identity, Tv, tmdbId, cancellationToken).ConfigureAwait(false);
+            MediaItemDto show;
+            try
+            {
+                show = await GetDetailsAsync(null, identity, Tv, tmdbId, cancellationToken).ConfigureAwait(false);
+                failedShows.TryRemove(tmdbId, out _);
+            }
+            catch (OmbiException ex)
+            {
+                logger.Debug("Details of the series {0} failed, asked again in an hour: {1}", tmdbId, ex.Message);
+                failedShows[tmdbId] = DateTime.UtcNow;
+                return cached?.Item1;
+            }
+
             if (show != null && generation == Interlocked.Read(ref cacheGeneration))
             {
                 // Only seasons and episodes are needed; ToDto created a new object, so it can be trimmed.
@@ -435,10 +555,16 @@ namespace OmbiRequests.Requests
 
             var mediaType = parts[0];
             var list = parts[1];
+            identity = await GetListIdentityAsync(identity, cancellationToken).ConfigureAwait(false);
             var range = await LoadPagedAsync($"the {mediaType} list {list}", 0, count, null,
                 (start, amount) => CachedPageAsync(PageKey(identity, mediaType, list, start, amount), allowStale,
                     token => FetchListPageAsync(null, identity, mediaType, list, start, amount, token), cancellationToken),
                 parallel: true).ConfigureAwait(false);
+            if (range.Incomplete && !allowStale)
+            {
+                // Emby would delete the missing titles from the channel, with the users' hearts.
+                throw new OmbiException($"The {mediaType} list {list} was only loaded in part.");
+            }
 
             // The cached titles are shared: every caller gets copies with its own link into the library.
             var items = range.Items.Select(i => i.Copy()).ToList();
@@ -449,7 +575,7 @@ namespace OmbiRequests.Requests
 
             if (mediaType == Tv)
             {
-                await RefineSeriesAvailabilityAsync(items, cancellationToken).ConfigureAwait(false);
+                await RefineSeriesAvailabilityAsync(items, !allowStale).ConfigureAwait(false);
             }
 
             return items;
@@ -461,31 +587,72 @@ namespace OmbiRequests.Requests
         /// <see cref="GetChannelShowAsync"/>) tell whether all episodes are there; if not, the series is in
         /// Emby but incomplete.
         /// </summary>
-        private async Task RefineSeriesAvailabilityAsync(List<MediaItemDto> items, CancellationToken cancellationToken)
+        /// <param name="complete">
+        /// The channel waits for all details. The requests page uses what is known, waits at most
+        /// <see cref="MaxShowWait"/> for the rest and shows it the next time.
+        /// </param>
+        private async Task RefineSeriesAvailabilityAsync(List<MediaItemDto> items, bool complete)
         {
             var available = items.Where(i => i.MediaType == Tv && i.TmdbId > 0 && i.Status == nameof(MediaStatus.Available)).ToList();
-            using (var throttle = new SemaphoreSlim(DetailConcurrency))
+            var loads = available.ToDictionary(i => i.TmdbId, i => LoadShowAsync(i.TmdbId));
+            if (complete)
             {
-                await Task.WhenAll(available.Select(async item =>
+                await Task.WhenAll(loads.Values).ConfigureAwait(false);
+            }
+            else
+            {
+                var unknown = Task.WhenAll(loads.Where(l => !channelShowCache.ContainsKey(l.Key)).Select(l => l.Value));
+                await Task.WhenAny(unknown, Task.Delay(MaxShowWait)).ConfigureAwait(false);
+            }
+
+            foreach (var item in available)
+            {
+                var load = loads[item.TmdbId];
+                var show = load.Status == TaskStatus.RanToCompletion ? load.Result
+                    : channelShowCache.TryGetValue(item.TmdbId, out var known) ? known.Item1 : null;
+                if (show?.Seasons != null && show.Seasons.Count > 0 && show.Status != nameof(MediaStatus.Available))
                 {
-                    await throttle.WaitAsync(cancellationToken).ConfigureAwait(false);
-                    try
+                    item.Status = nameof(MediaStatus.PartiallyAvailable);
+                }
+            }
+        }
+
+        /// <summary>The series' details from the cache or Ombi; null if Ombi fails. Never throws.</summary>
+        private Task<MediaItemDto> LoadShowAsync(int tmdbId)
+        {
+            if (channelShowCache.TryGetValue(tmdbId, out var cached) && DateTime.UtcNow - cached.Item2 < ChannelShowCacheDuration)
+            {
+                return Task.FromResult(cached.Item1);
+            }
+
+            lock (showLoads)
+            {
+                if (!showLoads.TryGetValue(tmdbId, out var load))
+                {
+                    showLoads[tmdbId] = load = Task.Run(async () =>
                     {
-                        var show = await GetChannelShowAsync(item.TmdbId, cancellationToken).ConfigureAwait(false);
-                        if (show?.Seasons != null && show.Seasons.Count > 0 && show.Status != nameof(MediaStatus.Available))
+                        await showThrottle.WaitAsync().ConfigureAwait(false);
+                        try
                         {
-                            item.Status = nameof(MediaStatus.PartiallyAvailable);
+                            return await GetChannelShowAsync(tmdbId, CancellationToken.None).ConfigureAwait(false);
                         }
-                    }
-                    catch (Exception ex) when (ex is OmbiException || ex is UserFacingException)
-                    {
-                        logger.Debug("Availability of the series {0} stays as listed: {1}", item.TmdbId, ex.Message);
-                    }
-                    finally
-                    {
-                        throttle.Release();
-                    }
-                })).ConfigureAwait(false);
+                        catch (Exception ex)
+                        {
+                            logger.Debug("Availability of the series {0} stays as listed: {1}", tmdbId, ex.Message);
+                            return null;
+                        }
+                        finally
+                        {
+                            showThrottle.Release();
+                            lock (showLoads)
+                            {
+                                showLoads.Remove(tmdbId);
+                            }
+                        }
+                    });
+                }
+
+                return load;
             }
         }
 
@@ -521,16 +688,16 @@ namespace OmbiRequests.Requests
         /// <summary>
         /// A page of one of Ombi's lists. Ombi looks up every title of a page at TMDb, which takes seconds
         /// (more for series), and opening the requests page asks for five lists. A page is fresh for 15
-        /// minutes; after that, with <paramref name="allowStale"/>, the old one is still used (up to 6 hours)
-        /// while a new one loads in the background. A request through the plugin drops the pages with the
-        /// title, see <see cref="ForgetDetails"/>.
+        /// minutes; after that, with <paramref name="allowStale"/>, the old one is still used (up to a day)
+        /// while a new one loads in the background, also after a request for a title on it (see
+        /// <see cref="OnRequestChanged"/>).
         /// </summary>
         private async Task<List<MediaItemDto>> CachedPageAsync(string key, bool allowStale, Func<CancellationToken, Task<List<MediaItemDto>>> load, CancellationToken cancellationToken)
         {
             if (listPages.TryGetValue(key, out var cached))
             {
                 var age = DateTime.UtcNow - cached.Loaded;
-                if (age < ListPageFresh)
+                if (age < ListPageFresh && !cached.Outdated)
                 {
                     return cached.Items;
                 }
@@ -565,6 +732,10 @@ namespace OmbiRequests.Requests
                 catch (Exception ex)
                 {
                     logger.Debug("Reloading the list page {0} failed, the old one stays: {1}", key, ex.Message);
+                }
+                finally
+                {
+                    // Also when the new page was not stored because of a request meanwhile: the next view tries again.
                     Interlocked.Exchange(ref cached.Refreshing, 0);
                 }
             });
@@ -598,6 +769,9 @@ namespace OmbiRequests.Requests
             public List<MediaItemDto> Items { get; }
 
             public DateTime Loaded { get; }
+
+            /// <summary>A title on it was requested, withdrawn or decided: still shown, but loaded again.</summary>
+            public bool Outdated { get; set; }
 
             /// <summary>1 while a new copy loads in the background.</summary>
             public int Refreshing;
@@ -646,6 +820,7 @@ namespace OmbiRequests.Requests
                     {
                         logger.Warn("Loading {0} stopped after {1} titles: {2}", label, result.Items.Count, ex.Message);
                         result.Ended = true;
+                        result.Incomplete = true;
                         break;
                     }
 
@@ -813,7 +988,7 @@ namespace OmbiRequests.Requests
             logger.Info("{0} requested {1} {2} as {3}: {4}", user.Name, mediaType, tmdbId, identity.DisplayName, success ? "ok" : result?.errorMessage ?? result?.message);
             if (success)
             {
-                RequestChanged?.Invoke(this, new RequestChangedEventArgs(mediaType, tmdbId, details));
+                OnRequestChanged(mediaType, tmdbId, details);
             }
 
             return new RequestOutcomeDto
@@ -861,8 +1036,8 @@ namespace OmbiRequests.Requests
         public async Task<List<UserRequestDto>> GetMyRequestsAsync(User user, CancellationToken cancellationToken)
         {
             var identity = await GetIdentityAsync(user, cancellationToken).ConfigureAwait(false);
-            var moviesTask = ombi.GetMovieRequestsAsync(identity, MaxRequestsPerList, cancellationToken);
-            var showsTask = ombi.GetTvRequestsAsync(identity, MaxRequestsPerList, cancellationToken);
+            var moviesTask = ombi.GetMovieRequestsAsync(identity, MaxAllRequests, cancellationToken);
+            var showsTask = ombi.GetTvRequestsAsync(identity, MaxAllRequests, cancellationToken);
 
             // One failing list (movies or series) should not hide the other one.
             var movies = await TryGetRequestsAsync(moviesTask, "movie").ConfigureAwait(false);
@@ -1288,33 +1463,12 @@ namespace OmbiRequests.Requests
                 return null;
             }
 
-            var providerIds = new List<KeyValuePair<string, string>>
-            {
-                new KeyValuePair<string, string>("Tmdb", tmdbId.ToString(CultureInfo.InvariantCulture))
-            };
-            if (!string.IsNullOrEmpty(imdbId))
-            {
-                providerIds.Add(new KeyValuePair<string, string>("Imdb", imdbId));
-            }
-
-            if (!string.IsNullOrEmpty(tvdbId) && tvdbId != "0")
-            {
-                providerIds.Add(new KeyValuePair<string, string>("Tvdb", tvdbId));
-            }
-
             try
             {
-                var items = libraryManager.Value.GetItemList(new InternalItemsQuery(user)
-                {
-                    IncludeItemTypes = new[] { mediaType == Movie ? "Movie" : "Series" },
-                    AnyProviderIdEquals = providerIds,
-                    Recursive = true,
-                    Limit = 5
-                });
-
-                // Entries of the requests channel are not in the library; older plugin versions created
-                // them as movies/series with TMDb ids, which would otherwise match here.
-                return items.FirstOrDefault(i => i.ExternalId == null || !Channel.ChannelItemIds.IsOwn(i.ExternalId))?.GetClientId();
+                // Ids from the index: a query by provider id makes Emby read all movies or series, per title.
+                return libraryIndex.Find(mediaType, tmdbId, imdbId, tvdbId)
+                    .Select(id => libraryManager.Value.GetItemById(id))
+                    .FirstOrDefault(i => i != null && i.IsVisible(user))?.GetClientId();
             }
             catch (Exception ex)
             {

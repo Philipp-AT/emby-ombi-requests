@@ -276,6 +276,9 @@ namespace OmbiRequests.Requests
 
         public string Message { get; set; }
 
+        /// <summary>Ombi did not answer, so the user is unknown for now: the web app asks again later.</summary>
+        public bool Temporary { get; set; }
+
         /// <summary>"de" or "en".</summary>
         public string Language { get; set; }
 
@@ -288,7 +291,7 @@ namespace OmbiRequests.Requests
         /// <summary>False if an admin switched the requests page off for this user (the channel's pages are still marked).</summary>
         public bool PageEnabled { get; set; } = true;
 
-        /// <summary>Only the media types with a limit in Ombi.</summary>
+        /// <summary>Only the media types with a limit in Ombi; empty in the quick status.</summary>
         public List<QuotaDto> Quotas { get; set; }
     }
 }

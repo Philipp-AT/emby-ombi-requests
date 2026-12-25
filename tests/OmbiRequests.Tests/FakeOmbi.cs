@@ -59,6 +59,14 @@ namespace OmbiRequests.Tests
         /// <summary>Ombi's main series lists answer with HTTP 500.</summary>
         public bool FailTvMain { get; set; }
 
+        /// <summary>Paths starting with one of these answer with HTTP 500.</summary>
+        public List<string> FailPaths { get; } = new List<string>();
+
+        /// <summary>Paths starting with this are answered once <see cref="HoldUntil"/> is completed.</summary>
+        public string HoldPath { get; set; }
+
+        public Task HoldUntil { get; set; } = Task.CompletedTask;
+
         /// <summary>The next calls answer 503, like a proxy in front of Ombi that limits parallel requests.</summary>
         public int BusyResponses { get; set; }
 
@@ -119,7 +127,7 @@ namespace OmbiRequests.Tests
             ["requestedUser"] = new JsonObject { ["userName"] = user, ["alias"] = user == "anna" ? "Anna" : "" }
         };
 
-        private static JsonObject ChildRequest(int id, int tmdb, string user, int[] seasons, bool approved = false, bool available = false, bool denied = false, int[] episodes = null) => new JsonObject
+        public static JsonObject ChildRequest(int id, int tmdb, string user, int[] seasons, bool approved = false, bool available = false, bool denied = false, int[] episodes = null) => new JsonObject
         {
             ["id"] = id, ["title"] = "Show " + tmdb, ["requestedDate"] = "2026-10-1" + (id % 9),
             ["approved"] = approved, ["available"] = available, ["denied"] = denied,
@@ -256,6 +264,11 @@ namespace OmbiRequests.Tests
                             ["episodes"] = new JsonArray(new JsonObject { ["episodeNumber"] = 1, ["title"] = "Neu" })
                         });
                     return (200, series);
+                }
+
+                if (FailPaths.Any(f => path.StartsWith(f, StringComparison.Ordinal)))
+                {
+                    return (500, new { error = "boom" });
                 }
 
                 if ((m = Regex.Match(path, @"^/api/v2/Search/(movie|tv)/(\w+)/(\d+)/(\d+)$")).Success && method == "GET")
@@ -453,6 +466,11 @@ namespace OmbiRequests.Tests
                 lock (Calls)
                 {
                     Calls.Add(new Call { Method = method, Path = path, User = user, Body = json });
+                }
+
+                if (HoldPath != null && path.StartsWith(HoldPath, StringComparison.Ordinal))
+                {
+                    await HoldUntil.ConfigureAwait(false);
                 }
 
                 var (status, result) = BusyResponses > 0 && BusyResponses-- > 0

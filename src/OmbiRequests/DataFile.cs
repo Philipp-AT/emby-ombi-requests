@@ -20,28 +20,60 @@ namespace OmbiRequests
             this.logger = logger;
         }
 
-        /// <returns>The content, a new object if there is no file or it cannot be read.</returns>
+        /// <summary>True if there were files, but none of them could be read.</summary>
+        public bool LoadFailed { get; private set; }
+
+        /// <returns>The content, a new object if there is no file or none can be read.</returns>
         public T Load()
+        {
+            LoadFailed = false;
+
+            // ".tmp" was written completely, but the server stopped before it replaced the file; ".bak" is
+            // the content before the last save, for a damaged file.
+            foreach (var file in new[] { path, path + ".tmp", path + ".bak" })
+            {
+                if (!File.Exists(file))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var value = json.DeserializeFromFile<T>(file) ?? throw new InvalidDataException("The file is empty.");
+                    if (LoadFailed)
+                    {
+                        logger.Warn("{0} is used instead of the damaged file", file);
+                        SetAside();
+                    }
+
+                    LoadFailed = false;
+                    return value;
+                }
+                catch (Exception ex)
+                {
+                    LoadFailed = true;
+                    logger.ErrorException("Reading {0} failed", ex, file);
+                }
+            }
+
+            return new T();
+        }
+
+        /// <summary>The next save would make the damaged file the backup and lose the good one.</summary>
+        private void SetAside()
         {
             try
             {
                 if (File.Exists(path))
                 {
-                    return json.DeserializeFromFile<T>(path) ?? new T();
-                }
-
-                // Written completely, but the server stopped before it replaced the file.
-                if (File.Exists(path + ".tmp"))
-                {
-                    return json.DeserializeFromFile<T>(path + ".tmp") ?? new T();
+                    File.Copy(path, path + ".damaged", true);
+                    File.Delete(path);
                 }
             }
             catch (Exception ex)
             {
-                logger.ErrorException("Reading {0} failed", ex, path);
+                logger.ErrorException("Setting the damaged file {0} aside failed", ex, path);
             }
-
-            return new T();
         }
 
         public void Save(T value)
@@ -52,7 +84,7 @@ namespace OmbiRequests
                 json.SerializeToFile(value, tempFile);
                 if (File.Exists(path))
                 {
-                    File.Replace(tempFile, path, null);
+                    File.Replace(tempFile, path, path + ".bak");
                 }
                 else
                 {

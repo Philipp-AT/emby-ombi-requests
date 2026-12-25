@@ -103,6 +103,24 @@ namespace OmbiRequests.Requests
             }
         }
 
+        /// <summary>Removes the user's wish for the whole title, not the ones for single seasons and episodes.</summary>
+        /// <returns>True if the user had such a wish.</returns>
+        public bool RemoveWholeTitle(string mediaType, int tmdbId, long userId)
+        {
+            lock (dataLock)
+            {
+                var key = Key(mediaType, tmdbId);
+                if (!Data.Wishes.TryGetValue(key, out var users) || !users.Remove(userId))
+                {
+                    return false;
+                }
+
+                RemoveIfEmpty(Data.Wishes, key, users);
+                file?.Save(Data);
+                return true;
+            }
+        }
+
         /// <summary>All users who want the title or a part of it.</summary>
         public List<long> Users(string mediaType, int tmdbId)
         {
@@ -171,13 +189,14 @@ namespace OmbiRequests.Requests
         /// </summary>
         /// <param name="seasons">Seasons the request has without single episodes.</param>
         /// <param name="episodes">Episodes of the request as "season:episode".</param>
-        public bool IsWanted(string mediaType, int tmdbId, IList<int> seasons, IList<string> episodes)
+        /// <param name="exceptUserId">The user withdrawing it: their own wishes do not keep it.</param>
+        public bool IsWanted(string mediaType, int tmdbId, IList<int> seasons, IList<string> episodes, long? exceptUserId = null)
         {
             var hasSeasons = seasons != null && seasons.Count > 0;
             var hasEpisodes = episodes != null && episodes.Count > 0;
             lock (dataLock)
             {
-                return KeysOf(mediaType, tmdbId).Any(k => Data.Wishes[k].Count > 0
+                return KeysOf(mediaType, tmdbId).Any(k => Data.Wishes[k].Any(u => u != exceptUserId)
                     && ((!hasSeasons && !hasEpisodes)
                         || (hasSeasons && Overlaps(ScopeOf(k), seasons, null))
                         || (hasEpisodes && Overlaps(ScopeOf(k), null, episodes))));

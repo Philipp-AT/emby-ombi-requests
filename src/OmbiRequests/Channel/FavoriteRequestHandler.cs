@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -32,7 +31,9 @@ namespace OmbiRequests.Channel
         private readonly ISessionManager sessionManager;
         private readonly ILogger logger;
         private readonly DataFile<List<string>> file;
-        private readonly ConcurrentDictionary<string, DateTime> recentChanges = new ConcurrentDictionary<string, DateTime>();
+
+        /// <summary>Last heart state per user and title, and the work of the last change: the next one waits for it.</summary>
+        private readonly Dictionary<string, Tuple<bool, DateTime, Task>> recentChanges = new Dictionary<string, Tuple<bool, DateTime, Task>>();
         private readonly object requestedLock = new object();
         private HashSet<string> requestedWithHeart;
 
@@ -81,29 +82,36 @@ namespace OmbiRequests.Channel
                 return;
             }
 
-            // Rating changes on an item fire this event again with the same favorite state.
-            var changeKey = key + (favorite ? "|+" : "|-");
-            var now = DateTime.UtcNow;
-            if (recentChanges.TryGetValue(changeKey, out var last) && now - last < DuplicateWindow)
+            lock (recentChanges)
             {
-                return;
-            }
+                // Rating changes on an item fire this event again with the same favorite state.
+                var now = DateTime.UtcNow;
+                recentChanges.TryGetValue(key, out var last);
+                if (last != null && last.Item1 == favorite && now - last.Item2 < DuplicateWindow)
+                {
+                    return;
+                }
 
-            recentChanges[changeKey] = now;
-            foreach (var stale in recentChanges.Where(p => now - p.Value > DuplicateWindow).Select(p => p.Key).ToList())
-            {
-                recentChanges.TryRemove(stale, out _);
-            }
+                // Now, not when the request is through: removing the heart right away has to withdraw it. Also
+                // when Ombi refuses ("already requested"): removing the heart then takes back this user's wish.
+                SetRequestedWithHeart(key, favorite);
+                var previous = last?.Item3 ?? Task.CompletedTask;
+                var work = Task.Run(async () =>
+                {
+                    await previous.ConfigureAwait(false);
+                    await (favorite ? RequestAsync(plugin.RequestService, e.User, target) : WithdrawAsync(plugin.RequestService, e.User, target)).ConfigureAwait(false);
+                });
+                foreach (var stale in recentChanges.Where(p => now - p.Value.Item2 > DuplicateWindow && p.Value.Item3.IsCompleted).Select(p => p.Key).ToList())
+                {
+                    recentChanges.Remove(stale);
+                }
 
-            Task.Run(() => favorite
-                ? RequestAsync(plugin.RequestService, e.User, target, key)
-                : WithdrawAsync(plugin.RequestService, e.User, target, key));
+                recentChanges[key] = Tuple.Create(favorite, now, work);
+            }
         }
 
-        private async Task RequestAsync(RequestService service, User user, ChannelTarget target, string key)
+        private async Task RequestAsync(RequestService service, User user, ChannelTarget target)
         {
-            // Also when Ombi refuses ("already requested"): removing the heart then takes back this user's wish.
-            SetRequestedWithHeart(key, true);
             RequestOutcomeDto outcome;
             try
             {
@@ -122,7 +130,7 @@ namespace OmbiRequests.Channel
             await UserMessenger.SendAsync(sessionManager, logger, user.InternalId, service.Text(outcome.Success ? "RequestSent" : "RequestFailed"), outcome.Message).ConfigureAwait(false);
         }
 
-        private async Task WithdrawAsync(RequestService service, User user, ChannelTarget target, string key)
+        private async Task WithdrawAsync(RequestService service, User user, ChannelTarget target)
         {
             RequestOutcomeDto outcome;
             try
@@ -139,8 +147,6 @@ namespace OmbiRequests.Channel
                 outcome = new RequestOutcomeDto { Success = false, Message = ex.Message };
             }
 
-            // Approved requests stay; the heart then only says "no longer marked".
-            SetRequestedWithHeart(key, false);
             await UserMessenger.SendAsync(sessionManager, logger, user.InternalId, service.Text(outcome.Success ? "RequestWithdrawnHeader" : "WithdrawFailed"), outcome.Message).ConfigureAwait(false);
         }
 

@@ -25,6 +25,8 @@ namespace OmbiRequests.Api
     [Route("/OmbiRequests/Status", "GET", Summary = "Ombi connection status for the current user")]
     public class GetStatus : IReturn<ApiResponse<StatusDto>>
     {
+        [ApiMember(Name = "Quick", Description = "Leaves out the quotas, which Ombi has to calculate", IsRequired = false, DataType = "bool", ParameterType = "query", Verb = "GET")]
+        public bool Quick { get; set; }
     }
 
     [Route("/OmbiRequests/Search", "GET", Summary = "Searches movies and series in Ombi")]
@@ -168,7 +170,7 @@ namespace OmbiRequests.Api
         // result of other Task<T> types if the task completed synchronously, otherwise the response is empty.
         public Task<object> Get(GetStatus request)
         {
-            return Run((user, ct) => Service.GetStatusAsync(user, ct), forPage: false);
+            return Run((user, ct) => Service.GetStatusAsync(user, ct, !request.Quick), forPage: false);
         }
 
         public Task<object> Get(SearchMedia request)

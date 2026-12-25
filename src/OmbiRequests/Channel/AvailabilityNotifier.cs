@@ -88,8 +88,16 @@ namespace OmbiRequests.Channel
             try
             {
                 var ombi = plugin.OmbiClient;
-                var movies = (await ombi.GetMovieRequestsAsync(null, MaxRequests, CancellationToken.None).ConfigureAwait(false))?.collection ?? new List<MovieRequest>();
-                var seasons = (await ombi.GetTvRequestsAsync(null, MaxRequests, CancellationToken.None).ConfigureAwait(false))?.collection ?? new List<ChildRequest>();
+                var movies = (await ombi.GetMovieRequestsAsync(null, MaxRequests, CancellationToken.None).ConfigureAwait(false))?.collection;
+                var seasons = (await ombi.GetTvRequestsAsync(null, MaxRequests, CancellationToken.None).ConfigureAwait(false))?.collection;
+                if (movies == null || seasons == null)
+                {
+                    // An empty answer does not mean that nothing is available.
+                    return;
+                }
+
+                // Needed for the messages; if it fails, nothing is noted yet and the next check tells the users.
+                await ombi.GetUsersAsync(CancellationToken.None).ConfigureAwait(false);
                 var available = movies.Where(m => m.available).Select(m => new AvailableRequest(m))
                     .Concat(seasons.Where(c => c.available).Select(c => new AvailableRequest(c, plugin.RequestService)))
                     .ToList();
@@ -99,9 +107,17 @@ namespace OmbiRequests.Channel
                 {
                     var known = new HashSet<string>(State.Available);
                     fresh = State.Initialized ? available.Where(r => !known.Contains(r.Key)).ToList() : new List<AvailableRequest>();
-                    State.Initialized = true;
-                    State.Available = available.Select(r => r.Key).ToList();
-                    file.Save(State);
+
+                    // Kept as long as the request exists: if Ombi shows it as not available for a while (e.g.
+                    // during a sync), the users do not get the message again.
+                    var existing = new HashSet<string>(movies.Select(MovieKey).Concat(seasons.Select(SeasonKey)));
+                    var noted = known.Where(existing.Contains).Union(available.Select(r => r.Key)).ToList();
+                    if (!State.Initialized || !known.SetEquals(noted))
+                    {
+                        State.Initialized = true;
+                        State.Available = noted;
+                        file.Save(State);
+                    }
                 }
 
                 Diagnostics.LastNotificationCheck = DateTime.UtcNow;
@@ -226,11 +242,15 @@ namespace OmbiRequests.Channel
             }
         }
 
+        private static string MovieKey(MovieRequest movie) => "m" + movie.id.ToString(CultureInfo.InvariantCulture);
+
+        private static string SeasonKey(ChildRequest season) => "t" + season.id.ToString(CultureInfo.InvariantCulture);
+
         private sealed class AvailableRequest
         {
             public AvailableRequest(MovieRequest movie)
             {
-                Key = "m" + movie.id.ToString(CultureInfo.InvariantCulture);
+                Key = MovieKey(movie);
                 User = movie.requestedUser;
                 Alias = movie.requestedByAlias;
                 DisplayTitle = movie.title;
@@ -238,7 +258,7 @@ namespace OmbiRequests.Channel
 
             public AvailableRequest(ChildRequest season, Requests.RequestService service)
             {
-                Key = "t" + season.id.ToString(CultureInfo.InvariantCulture);
+                Key = SeasonKey(season);
                 User = season.requestedUser;
                 Alias = season.requestedByAlias;
                 var numbers = season.seasonRequests?.Select(s => s.seasonNumber).OrderBy(n => n).ToList() ?? new List<int>();
@@ -263,7 +283,7 @@ namespace OmbiRequests.Channel
     {
         public bool Initialized { get; set; }
 
-        /// <summary>Requests that were available at the last check ("m12" movie, "t34" season request).</summary>
+        /// <summary>Existing requests that have been available at a check ("m12" movie, "t34" season request).</summary>
         public List<string> Available { get; set; } = new List<string>();
 
         /// <summary>Titles for users who were offline, by Emby user id.</summary>

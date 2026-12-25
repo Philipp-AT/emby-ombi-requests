@@ -56,12 +56,10 @@ namespace OmbiRequests.Catalog
         private static readonly string[] NewMovieLists = { "nowplaying", "upcoming", "popular" };
         private static readonly string[] NewTvLists = { "trending", "anticipated", "popular" };
 
-        private readonly string path;
-        private readonly IJsonSerializer json;
+        private readonly DataFile<CatalogData> file;
         private readonly OmbiClient ombi;
         private readonly RequestService service;
         private readonly Func<PluginConfiguration> getConfig;
-        private readonly LibraryIndex libraryIndex;
         private readonly ILogger logger;
         private readonly SemaphoreSlim jobLock = new SemaphoreSlim(1, 1);
         private readonly object dataLock = new object();
@@ -75,15 +73,12 @@ namespace OmbiRequests.Catalog
             OmbiClient ombi,
             RequestService service,
             Func<PluginConfiguration> getConfig,
-            Lazy<ILibraryManager> libraryManager,
             ILogger logger)
         {
-            path = Path.Combine(dataPath, FileName);
-            this.json = json;
+            file = new DataFile<CatalogData>(dataPath, FileName, json, logger);
             this.ombi = ombi;
             this.service = service;
             this.getConfig = getConfig;
-            libraryIndex = new LibraryIndex(libraryManager, logger);
             this.logger = logger;
         }
 
@@ -210,8 +205,11 @@ namespace OmbiRequests.Catalog
                 CatalogData imported;
                 lock (dataLock)
                 {
-                    // If Ombi delivered none of the main lists of a type, the previous titles of that type stay.
-                    var kept = Data.Entries.Where(e => !loadedTypes.Contains(e.MediaType) && targets.ContainsKey(e.MediaType)).ToList();
+                    // If Ombi delivered none of the main lists of a type or only a part of a list, the previous
+                    // titles of that type stay: Emby would delete the missing ones with the users' hearts.
+                    var kept = Data.Entries
+                        .Where(e => (!loadedTypes.Contains(e.MediaType) || run.Incomplete.Contains(e.MediaType)) && targets.ContainsKey(e.MediaType))
+                        .ToList();
                     var entries = Merge(kept, run.Items, now, out _);
 
                     // Keeps what Emby already got, so the first refresh only updates changed titles.
@@ -315,14 +313,20 @@ namespace OmbiRequests.Catalog
             var entries = Data.Entries.ToList();
             if (entries.Count == 0)
             {
+                if (file.LoadFailed && Data.ImportedUtc == null)
+                {
+                    // Without titles Emby would delete both folders with thousands of items.
+                    throw new InvalidOperationException("The catalog file cannot be read. Start the import again in the plugin settings.");
+                }
+
                 return entries;
             }
 
             // Without user these lists contain the requests of all users.
             var movieRequests = await TryLoadRequestsAsync(ombi.GetMovieRequestsAsync(null, MaxRequests, cancellationToken), "movie").ConfigureAwait(false);
             var tvRequests = await TryLoadRequestsAsync(ombi.GetTvRequestsAsync(null, MaxRequests, cancellationToken), "tv").ConfigureAwait(false);
-            var movieIds = libraryIndex.Load("Movie");
-            var seriesIds = libraryIndex.Load("Series");
+            var movieIds = service.LibraryIndex.Ids(RequestService.Movie);
+            var seriesIds = service.LibraryIndex.Ids(RequestService.Tv);
             if (movieIds == null || seriesIds == null)
             {
                 return entries;
@@ -375,15 +379,26 @@ namespace OmbiRequests.Catalog
         }
 
         /// <summary>Remembers which states and pictures Emby got (see <see cref="CatalogEntry.ListedStatus"/>).</summary>
-        public void MarkListed(IEnumerable<CatalogEntry> entries)
+        /// <param name="delivered">Copies from when the channel items were built: a trailer found since then is still to be sent.</param>
+        public void MarkListed(IEnumerable<CatalogEntry> delivered)
         {
+            var sent = delivered.Where(e => e.HasUnlistedChanges()).ToList();
+            if (sent.Count == 0)
+            {
+                return;
+            }
+
             lock (dataLock)
             {
                 var changed = 0;
-                foreach (var entry in entries.Where(e => e.HasUnlistedChanges()))
+                var byKey = Data.Entries.GroupBy(e => e.GetKey()).ToDictionary(g => g.Key, g => g.First());
+                foreach (var entry in sent)
                 {
-                    entry.MarkListed();
-                    changed++;
+                    if (byKey.TryGetValue(entry.GetKey(), out var stored))
+                    {
+                        stored.MarkListed(entry);
+                        changed++;
+                    }
                 }
 
                 if (changed > 0 && data != null)
@@ -469,10 +484,13 @@ namespace OmbiRequests.Catalog
             int found, looked, left;
             try
             {
+                // Titles that failed before wait (not when started by hand), so they do not block the others.
                 // Movies first: series details are expensive, and Ombi's series lists often bring the trailer.
+                var now = DateTime.UtcNow;
                 var todo = Data.Entries
-                    .Where(e => e.NeedsDetails())
-                    .OrderBy(e => e.MediaType == RequestService.Tv ? 1 : 0)
+                    .Where(e => e.NeedsDetails() && (max == int.MaxValue || e.NextLookupUtc == null || e.NextLookupUtc <= now))
+                    .OrderBy(e => e.LookupFailures)
+                    .ThenBy(e => e.MediaType == RequestService.Tv ? 1 : 0)
                     .Take(max)
                     .ToList();
                 var result = await LookUpTrailersAsync(todo, progress, cancellationToken).ConfigureAwait(false);
@@ -506,7 +524,7 @@ namespace OmbiRequests.Catalog
         /// <returns>Titles looked up, titles with a trailer or background found.</returns>
         private async Task<Tuple<int, int>> LookUpTrailersAsync(IList<CatalogEntry> todo, IProgress<double> progress, CancellationToken cancellationToken)
         {
-            int looked = 0, found = 0, done = 0, failuresInRow = 0;
+            int looked = 0, found = 0, done = 0, failuresInRow = 0, failed = 0;
             if (todo.Count == 0)
             {
                 return Tuple.Create(0, 0);
@@ -537,6 +555,8 @@ namespace OmbiRequests.Catalog
                             entry.TrailerChecked = true;
                             entry.BackdropUrl = extras.Item2 ?? entry.BackdropUrl;
                             entry.BackdropChecked = true;
+                            entry.LookupFailures = 0;
+                            entry.NextLookupUtc = null;
                         }
 
                         Interlocked.Increment(ref looked);
@@ -548,6 +568,12 @@ namespace OmbiRequests.Catalog
                     catch (OmbiException ex)
                     {
                         logger.Debug("Catalog: no details for {0} {1}: {2}", entry.MediaType, entry.TmdbId, ex.Message);
+                        Interlocked.Increment(ref failed);
+                        lock (dataLock)
+                        {
+                            entry.LookupFailed(DateTime.UtcNow);
+                        }
+
                         if (Interlocked.Increment(ref failuresInRow) == 5)
                         {
                             logger.Warn("Catalog: trailer and background lookup stopped after 5 failures in a row, the hourly run continues");
@@ -568,7 +594,7 @@ namespace OmbiRequests.Catalog
 
             lock (dataLock)
             {
-                if (looked > 0 && data != null)
+                if (looked + failed > 0 && data != null)
                 {
                     Save(data);
                 }
@@ -636,6 +662,11 @@ namespace OmbiRequests.Catalog
             {
                 var range = await service.LoadListRangeAsync(null, run.Identity, mediaType, cursor.Name, cursor.Position, count, cancellationToken, run.Report).ConfigureAwait(false);
                 cursor.Advance(count, range.Ended);
+                if (range.Incomplete)
+                {
+                    run.Incomplete.Add(mediaType);
+                }
+
                 var added = run.Add(range.Items);
                 logger.Info("Catalog: {0} list '{1}' up to position {2}: {3} titles, {4} new", mediaType, cursor.Name, cursor.Position, range.Items.Count, added);
                 return true;
@@ -842,9 +873,9 @@ namespace OmbiRequests.Catalog
             return open.Any(r => r.approved) ? nameof(MediaStatus.Approved) : nameof(MediaStatus.Requested);
         }
 
-        private static bool IsInLibrary(HashSet<string> ids, CatalogEntry entry)
+        private static bool IsInLibrary(Dictionary<string, List<long>> ids, CatalogEntry entry)
         {
-            return LibraryIndex.Matches(ids, entry.TmdbId, entry.ImdbId, entry.TvdbId);
+            return LibraryIndex.Find(ids, entry.TmdbId, entry.ImdbId, entry.TvdbId).Count > 0;
         }
 
         private async Task<List<T>> TryLoadRequestsAsync<T>(Task<RequestsPage<T>> request, string kind)
@@ -872,50 +903,12 @@ namespace OmbiRequests.Catalog
 
         private CatalogData Load()
         {
-            try
-            {
-                var file = File.Exists(path) ? path : File.Exists(path + ".tmp") ? path + ".tmp" : null;
-                if (file != null)
-                {
-                    var loaded = json.DeserializeFromFile<CatalogData>(file);
-                    if (loaded != null)
-                    {
-                        loaded.Entries = loaded.Entries ?? new List<CatalogEntry>();
-                        return loaded;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                logger.ErrorException("Reading {0} failed, the catalog starts empty", ex, path);
-            }
-
-            return new CatalogData();
+            var loaded = file.Load();
+            loaded.Entries = loaded.Entries ?? new List<CatalogEntry>();
+            return loaded;
         }
 
-        /// <summary>Written to a temporary file first, so a crash never leaves a half written catalog.</summary>
-        private void Save(CatalogData value)
-        {
-            var tempFile = path + ".tmp";
-            try
-            {
-                json.SerializeToFile(value, tempFile);
-                if (File.Exists(path))
-                {
-                    // In one step: a crash in between must not leave the server without catalog (Emby would
-                    // then delete "All movies" / "All series" with all items).
-                    File.Replace(tempFile, path, null);
-                }
-                else
-                {
-                    File.Move(tempFile, path);
-                }
-            }
-            catch (Exception ex)
-            {
-                logger.ErrorException("Saving {0} failed", ex, path);
-            }
-        }
+        private void Save(CatalogData value) => file.Save(value);
 
         private sealed class Source
         {
@@ -956,7 +949,6 @@ namespace OmbiRequests.Catalog
             }
         }
 
-        /// <summary>The titles collected by one import, each once, with the progress shown in Emby's task list.</summary>
         /// <summary>A step of a task (e.g. the trailers after the lists) on its part of the progress bar, never going back.</summary>
         private sealed class PartProgress : IProgress<double>
         {
@@ -989,8 +981,12 @@ namespace OmbiRequests.Catalog
             }
         }
 
+        /// <summary>The titles collected by one import, each once, with the progress shown in Emby's task list.</summary>
         private sealed class ImportRun
         {
+            /// <summary>Types of which a list was only loaded in part.</summary>
+            public HashSet<string> Incomplete { get; } = new HashSet<string>();
+
             private readonly HashSet<string> keys = new HashSet<string>();
             private readonly Dictionary<string, int> counts = new Dictionary<string, int>();
             private readonly IProgress<double> progress;

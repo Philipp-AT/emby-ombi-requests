@@ -97,13 +97,21 @@ namespace OmbiRequests.Requests
             var hadWish = interest.Remove(mediaType, tmdbId, user.InternalId, seasons, episodes);
 
             var own = requests.Where(r => r.Own).ToList();
+
+            // "My requests" withdraws by seasons, also a request for the whole series: with the last of the
+            // user's requests the wish for the whole series goes too.
+            if (own.Count > 0 && requests.All(r => r.Own || !r.OfUser))
+            {
+                hadWish |= interest.RemoveWholeTitle(mediaType, tmdbId, user.InternalId);
+            }
+
             var title = requests.Select(r => r.Title).FirstOrDefault(t => !string.IsNullOrEmpty(t))
                         ?? (await TryGetDetailsAsync(user, identity, mediaType, tmdbId, cancellationToken).ConfigureAwait(false))?.Title
                         ?? tmdbId.ToString(CultureInfo.InvariantCulture);
 
             // Own requests of which somebody else still wants a part stay; the others go.
             var ownWithdrawable = own.Where(r => r.CanWithdraw(withdrawApproved)).ToList();
-            var kept = ownWithdrawable.Where(r => interest.IsWanted(mediaType, tmdbId, r.Seasons, r.Episodes)).ToList();
+            var kept = ownWithdrawable.Where(r => interest.IsWanted(mediaType, tmdbId, r.Seasons, r.Episodes, user.InternalId)).ToList();
             var toDelete = ownWithdrawable.Except(kept).ToList();
             if (kept.Count > 0)
             {
@@ -152,7 +160,7 @@ namespace OmbiRequests.Requests
                 ForgetDetails(mediaType, tmdbId);
                 var details = await TryGetDetailsAsync(user, identity, mediaType, tmdbId, cancellationToken).ConfigureAwait(false);
                 logger.Info("{0} withdrew {1} request(s) for {2} {3}", user.Name, deleted.Count, mediaType, tmdbId);
-                RequestChanged?.Invoke(this, new RequestChangedEventArgs(mediaType, tmdbId, details, withdrawn: true));
+                OnRequestChanged(mediaType, tmdbId, details, withdrawn: true);
                 return new RequestOutcomeDto
                 {
                     Success = true,
@@ -201,7 +209,7 @@ namespace OmbiRequests.Requests
                 var movies = (await ombi.GetMovieRequestsAsync(null, MaxAllRequests, cancellationToken).ConfigureAwait(false))?.collection ?? new List<MovieRequest>();
                 return movies
                     .Where(r => r.theMovieDbId == tmdbId)
-                    .Select(r => new TitleRequest(r.id, r.title, r.approved, r.denied, r.available, identity.Matches(r.requestedUser, r.requestedByAlias), null))
+                    .Select(r => new TitleRequest(r.id, r.title, r.approved, r.denied, r.available, identity.Matches(r.requestedUser, r.requestedByAlias), true, null))
                     .ToList();
             }
 
@@ -209,7 +217,7 @@ namespace OmbiRequests.Requests
             return children
                 .Where(c => c.parentRequest?.externalProviderId == tmdbId)
                 .Select(c => new TitleRequest(c.id, c.parentRequest.title ?? c.title, c.approved, c.denied, c.available,
-                    identity.Matches(c.requestedUser, c.requestedByAlias) && ConsistsOf(c, seasons, episodes), c.seasonRequests))
+                    identity.Matches(c.requestedUser, c.requestedByAlias), ConsistsOf(c, seasons, episodes), c.seasonRequests))
                 .ToList();
         }
 
@@ -244,14 +252,15 @@ namespace OmbiRequests.Requests
         /// <summary>A movie request or season request of the title being withdrawn.</summary>
         private sealed class TitleRequest
         {
-            public TitleRequest(int id, string title, bool approved, bool denied, bool available, bool own, IList<SeasonRequest> parts)
+            public TitleRequest(int id, string title, bool approved, bool denied, bool available, bool ofUser, bool selected, IList<SeasonRequest> parts)
             {
                 Id = id;
                 Title = title;
                 Approved = approved;
                 Denied = denied;
                 Available = available;
-                Own = own;
+                OfUser = ofUser;
+                Own = ofUser && selected;
                 var seasonParts = parts ?? new List<SeasonRequest>();
                 Seasons = seasonParts.Where(p => p.episodes == null || p.episodes.Count == 0).Select(p => p.seasonNumber).ToList();
                 Episodes = seasonParts
@@ -275,6 +284,9 @@ namespace OmbiRequests.Requests
             public bool Denied { get; }
 
             public bool Available { get; }
+
+            /// <summary>Any request of the withdrawing user for the title.</summary>
+            public bool OfUser { get; }
 
             /// <summary>The withdrawing user's request (series: of the given seasons).</summary>
             public bool Own { get; }
@@ -516,7 +528,7 @@ namespace OmbiRequests.Requests
             var details = await TryGetDetailsAsync(null, identity, mediaType, tmdbId, cancellationToken).ConfigureAwait(false);
             if (details != null)
             {
-                RequestChanged?.Invoke(this, new RequestChangedEventArgs(mediaType, tmdbId, details, withdrawn));
+                OnRequestChanged(mediaType, tmdbId, details, withdrawn);
             }
 
             return details;

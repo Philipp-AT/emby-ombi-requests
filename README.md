@@ -2,7 +2,7 @@
 
 Ombi Requests is an Emby Server plugin that lets users request movies and series through [Ombi](https://ombi.io) without leaving Emby. In the Emby web app it adds a "Requests" page to the side menu (discover lists, search, title details, "My requests" and, for Ombi admins, "All requests") and a request section below Emby's search field. In all other Emby apps (TV, mobile, Theater) it adds a "Requests" channel in which a movie or series is requested by marking it as a favorite. Every request is made as the user's own Ombi account, so Ombi's permissions, quotas and auto-approval apply. Users never see the name "Ombi".
 
-Version 0.9.1.
+Version 0.9.2.
 
 ## Contents
 
@@ -56,7 +56,7 @@ A plugin can neither add `/web/...` routes nor rewrite Emby's responses (see [Wh
 
 **Normally: Load the script automatically.** Turn the setting on and save. The plugin copies Emby's web client to `ombirequests-webapp` in Emby's data folder (`/config/data/ombirequests-webapp` in Docker, about 35 MB), adds the script tag to the copy's `index.html` and points Emby's server option `DashboardSourcePath` to the copy. Emby then serves the web app from the copy; "Script injection" below the setting shows whether it is active.
 
-- The copy belongs to one Emby version and one plugin build, so the setting survives updates: after an Emby or plugin update, the plugin switches Emby back to its original web app at startup, before Emby serves anything, and rebuilds the copy in the background (a few seconds).
+- The copy belongs to one Emby version, so the setting survives updates. A plugin update keeps the copy. After an Emby update, the plugin switches Emby back to its original web app at startup, before Emby serves anything, and rebuilds the copy in the background (a few seconds).
 - Emby normally serves a few scripts from `Emby.Web.dll` instead of from disk; with `DashboardSourcePath` it reads everything from disk, so the plugin writes them into the copy.
 - Browsers that already cached the web app need **one Ctrl+F5**, because Emby's ETag for `index.html` only depends on the Emby version and language.
 - If `DashboardSourcePath` is already set to something else, the plugin changes nothing and says so under "Script injection". If building the copy fails, Emby keeps its original web app and the error is in Emby's log.
@@ -161,11 +161,11 @@ So the plugin takes two routes:
 
 ### The requests channel
 
-**Refreshing.** Emby does not read channel content when a user opens it, only when its daily task "Refresh Internet Channels" runs or the channel reports a change (`IHasChangeEvent`). The plugin reports one 1 minute after server start, then every 3 hours, 10 minutes after a request, withdrawal or admin decision (several within that time cause one refresh), and a few seconds after saving the settings, after a catalog import or update, or after the task "Look up missing trailers and backgrounds" found something. Every refresh reads the whole channel.
+**Refreshing.** Emby does not read channel content when a user opens it, only when its daily task "Refresh Internet Channels" runs or the plugin asks for it. The plugin checks 1 minute after server start, then every 3 hours, 10 minutes after a request, withdrawal or admin decision (several within that time cause one refresh), and a few seconds after saving the settings, after a catalog import or update, or after the task "Look up missing trailers and backgrounds" found something. It builds the lists itself and lets Emby read the channel only if a title was added, removed or changed. Emby then reads the lists and the A–Z folders (`IChannelManager.RefreshChannelContent` with three levels), but does not open the series of "All series", which are empty folders and would cost several database queries each. Emby's daily task still reads everything.
 
-A refresh requested while one is running is not lost, Emby queues it. But it would be a second full pass right behind the first (thousands of folder reads), so the plugin waits until Emby is done reading the channel (Emby's channel task idle and no folder read for 2 minutes) and only then reports the change.
+A refresh requested while one is running is not lost: the plugin waits until Emby is done reading the channel (Emby's channel task idle and no folder read for 2 minutes) and only then starts the next one.
 
-**Failures never empty the channel.** If a list cannot be loaded from Ombi, its folder keeps the titles of the last successful load. These last good lists are kept in `ombirequests-channel-lists.json`, so they survive a restart (Ombi may start later than Emby). The channel never answers a failure with an empty folder, because Emby would then delete everything below it, including the users' hearts, and create it all again next time. Instead it throws an error, Emby keeps its items, and the plugin retries the refresh 5 minutes later.
+**Failures never empty the channel.** If a list cannot be loaded from Ombi, only in part or without any titles (except "Seasonal movies"), its folder keeps the titles of the last successful load. These last good lists are kept in `ombirequests-channel-lists.json`, so they survive a restart (Ombi may start later than Emby). The channel never answers a failure with an empty folder, because Emby would then delete everything below it, including the users' hearts, and create it all again next time. Instead it throws an error, Emby keeps its items, and the plugin retries the refresh 5 minutes later.
 
 **Only changed items are rewritten.** Emby updates an existing channel item only when the channel marks it with `ForceUpdate`. Such writes are not announced to the apps (Emby's change notifier skips items with an `ExternalId`). The real cost is SQLite writes plus an entry in Emby's metadata refresh queue per item, which adds up with thousands of titles. Therefore:
 
@@ -193,7 +193,7 @@ In the web app, `client.js` hides Play, Shuffle, Resume, Queue, Download and "Pl
 
 - For the titles of the lists, the plugin takes it from the details (cached for a day).
 - Catalog titles get their trailer during import and update. The catalog uses 2 parallel lookups, so users' requests always find free Ombi slots.
-- Whatever is still missing (Ombi was unreachable, or the catalog is older) is filled in hourly, 250 titles per hour, movies first, or all at once with **Look up missing trailers and backgrounds now** (Emby task "Look up missing trailers and backgrounds", which refreshes the channel when it found something). Trailers and backgrounds from the hourly run reach Emby with the next regular channel refresh.
+- Whatever is still missing (Ombi was unreachable, or the catalog is older) is filled in hourly, 250 titles per hour, movies first, or all at once with **Look up missing trailers and backgrounds now** (Emby task "Look up missing trailers and backgrounds", which refreshes the channel when it found something). A title whose lookup fails is tried again after a day, then a week, then every 30 days, so it does not hold up the others. Trailers and backgrounds from the hourly run reach Emby with the next regular channel refresh.
 
 **Backgrounds.** A channel item can only bring a poster. Without a background, the TV apps show the poster on a grey page. Movies and series therefore carry Ombi's TMDb background (provider id `OmbiBackdrop`), and the plugin sets it as the item's backdrop when the item has none yet. A background once set stays, because Emby replaces the link with its own downloaded copy. The TV apps hide the poster on details pages by default, so the status banner is not visible there; **Show a poster on the detail screen** in the app's display settings adds the poster with banner. List titles bring theirs from Ombi's lists. Catalog titles get it during import and update, and catalogs of older versions get it through the same hourly lookup as the trailers.
 
@@ -203,15 +203,15 @@ In the web app, `client.js` hides Play, Shuffle, Resume, Queue, Download and "Pl
 
 ### Request states
 
-States are Not requested, Requested, Approved, Partially available, Available and Denied. A title counts as in the library when Emby has an item with the same TMDb, IMDb or TVDB id. For series, Ombi's own "available" only means that the series is in Emby at all; the plugin counts a series as available when all aired episodes of its regular seasons are in Emby (specials and future episodes do not count). Ombi's series lists come without seasons, so for series from these lists that are in the Emby library, the plugin checks the details (cached for a few hours) to see whether episodes are missing.
+States are Not requested, Requested, Approved, Partially available, Available and Denied. A title counts as in the library when Emby has an item with the same TMDb, IMDb or TVDB id. For series, Ombi's own "available" only means that the series is in Emby at all; the plugin counts a series as available when all aired episodes of its regular seasons are in Emby (specials and future episodes do not count). Ombi's series lists come without seasons, so for series from these lists that are in the Emby library, the plugin checks the details (cached for a few hours; after a failure the last known ones count, and Ombi is asked again after an hour) to see whether episodes are missing. What is in Emby's libraries is read once for all titles and kept for 10 minutes, because Emby has no database index for provider ids: every single query would read all movies or series.
 
 ### Talking to Ombi
 
-- Lists are loaded in pages of 20 titles, like in Ombi's own UI. Ombi looks up every title of a page at TMDb, which can take long for series, so list pages (and Ombi's full request lists) may take up to 2 minutes, other calls 30 seconds. The pages of a discover list load in parallel, during the catalog import one after another; if a later page fails, the titles loaded so far are kept. Emby's log shows per list how many titles were loaded and shown ("Requests channel: tv:trending has …").
-- At most **4 calls** go to Ombi at the same time; further calls wait.
+- Lists are loaded in pages of 20 titles, like in Ombi's own UI. Ombi looks up every title of a page at TMDb, which can take long for series, so list pages, series details (Ombi loads every season) and Ombi's full request lists may take up to 2 minutes, other calls 30 seconds. The pages of a discover list load in parallel, during the catalog import one after another; if a later page fails, the requests page shows the titles loaded so far, the channel keeps its previous list, and an import keeps the previous catalog titles as well. Emby's log shows per list how many titles were loaded and shown ("Requests channel: tv:trending has …").
+- At most **4 calls** go to Ombi at the same time, at most 3 of them for lists and series details, so quick calls (users, quotas, requests) do not wait for slow ones. Further calls wait.
 - Reads are retried after 1 and 3 seconds (or after the proxy's `Retry-After`, at most 10 seconds) when Ombi or a reverse proxy in front of it answers **HTTP 429, 502, 503 or 504** (e.g. right after a restart, or because of a limit on parallel connections). Requests, approvals, denials and deletions are never sent twice.
 - **Redirects are not followed**, because they would carry the API key to wherever they point. A redirecting Ombi URL is reported in the settings ("Connection", "Last error") with the target address; enter that address instead.
-- The requests page keeps list pages fresh for 15 minutes. After that it shows the stored version for up to 6 hours right away and loads a new one in the background. The channel only takes pages that are at most 15 minutes old. A request through the plugin drops the cached pages and details of that title.
+- The requests page keeps list pages fresh for 15 minutes. After that it shows the stored version for up to a day right away and loads a new one in the background, also after a request (the title's new state is shown at once). Users whose Ombi language is the configured one share the lists with the channel, and the plugin loads them 15 seconds after the start and every 3 hours, so usually nobody waits. For series in the library whose episodes were not checked yet, the page waits at most 2 seconds; the check continues in the background. The channel only takes pages that are at most 15 minutes old. A request through the plugin drops the cached pages and details of that title.
 
 ### "All movies" and "All series"
 
@@ -287,11 +287,11 @@ Changes in this section are applied within a few seconds after saving.
 
 ### Diagnostics
 
-Read-only, as of opening the page (since Emby's start): which Ombi user and language channel and catalog load as ("Language of channel and catalog"), the last channel lists with duration and the titles shown and loaded per list ("Last channel lists"), the progress of the catalog's trailer and background lookup ("Catalog trailers and backgrounds"), the availability messages ("Availability messages"), whether Ombi accepts problem reports, otherwise "Report a problem" is not offered ("Problem reports"), and the last error ("Last error"). Details are in Emby's log.
+Read-only, as of opening the page (since Emby's start): which Ombi user and language channel and catalog load as ("Language of channel and catalog"), the last channel lists with duration and the titles shown and loaded per list ("Last channel lists"), the progress of the catalog's trailer and background lookup ("Catalog trailers and backgrounds"), the availability messages ("Availability messages"), whether Ombi accepts problem reports, otherwise "Report a problem" is not offered ("Problem reports"), what the plugin has made Emby and Ombi do ("Load caused by the plugin": channel refreshes, folders read, items written, library reads, calls to Ombi; also in Emby's log after each refresh), and the last error ("Last error"). Details are in Emby's log.
 
 ## Data files
 
-The plugin keeps its state in Emby's data folder (`/config/data` in Docker). JSON files are written via a temporary file, so they are never half written.
+The plugin keeps its state in Emby's data folder (`/config/data` in Docker). JSON files are written via a temporary file, so they are never half written. Most of them also keep the content before the last save as `.bak`, which is used when the file is damaged (the damaged one is kept as `.damaged`). If the catalog cannot be read at all, the channel keeps its titles and the import has to be started again.
 
 | File | Content |
 |---|---|
@@ -317,7 +317,7 @@ Access rules:
 
 | Method | Path | Body / parameters | Purpose | Access |
 |---|---|---|---|---|
-| GET | `/OmbiRequests/Status` | – | Configuration, mapped Ombi user, language, channel name, quotas, `IsAdmin`, `PageEnabled` | any signed-in user |
+| GET | `/OmbiRequests/Status` | `Quick` (without quotas) | Configuration, mapped Ombi user, language, channel name, quotas, `IsAdmin`, `PageEnabled` | any signed-in user |
 | GET | `/OmbiRequests/Search?Query=…&Type=all\|movie\|tv` | – | Search including request state and library match | page |
 | GET | `/OmbiRequests/Discover?Category=movie:popular&Count=20` | `Category`: `movie:popular\|nowplaying\|upcoming\|toprated\|seasonal`, `tv:trending\|popular\|anticipated\|mostwatched` (Ombi's name for top rated series); `Count` 1–50, default 20 | Discover lists; without **Show available titles** available titles are left out | page |
 | GET | `/OmbiRequests/Details?MediaType=tv&TmdbId=1399` | – | Details and season/episode states | page |

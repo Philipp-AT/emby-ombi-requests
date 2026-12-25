@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using System.Threading.Tasks;
 using MediaBrowser.Controller.Plugins;
 
 namespace OmbiRequests.Channel
@@ -18,11 +19,17 @@ namespace OmbiRequests.Channel
         /// </summary>
         private static readonly TimeSpan AfterRequestDelay = TimeSpan.FromMinutes(10);
 
+
+        /// <summary>The lists of the requests page are loaded ahead: soon after the start, then before they get old.</summary>
+        private static readonly TimeSpan WarmUpDelay = TimeSpan.FromSeconds(15);
+
         private Timer timer;
+        private Timer warmUpTimer;
 
         public void Run()
         {
             timer = new Timer(_ => OmbiChannel.RequestRefresh(TimeSpan.Zero), null, StartupDelay, Interval);
+            warmUpTimer = new Timer(_ => Task.Run(WarmUpAsync), null, WarmUpDelay, Interval);
 
             var plugin = Plugin.Instance;
             if (plugin != null)
@@ -34,11 +41,25 @@ namespace OmbiRequests.Channel
         public void Dispose()
         {
             timer?.Dispose();
+            warmUpTimer?.Dispose();
             OmbiChannel.Shutdown();
             var plugin = Plugin.Instance;
             if (plugin != null)
             {
                 plugin.RequestService.RequestChanged -= OnRequestChanged;
+            }
+        }
+
+        private static async Task WarmUpAsync()
+        {
+            var plugin = Plugin.Instance;
+            try
+            {
+                await (plugin?.RequestService.WarmUpAsync(CancellationToken.None) ?? Task.CompletedTask).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                plugin.Logger.Debug("Loading the lists of the requests page ahead failed: {0}", ex.Message);
             }
         }
 

@@ -49,10 +49,9 @@ namespace OmbiRequests.Api
             var name = Resources.Keys.First(k => string.Equals(k, request.Name, StringComparison.OrdinalIgnoreCase));
             var stream = typeof(Plugin).Assembly.GetManifestResourceStream(typeof(Plugin).Namespace + ".Web." + name);
 
-            // Versioned URLs (automatic injection) change with every plugin build and can be cached for good;
-            // unversioned ones (reverse proxy tag) are revalidated so plugin updates show up immediately.
-            var versioned = !string.IsNullOrEmpty(Request.QueryString["v"]);
-            var headers = new Dictionary<string, string> { ["Cache-Control"] = versioned ? "public, max-age=31536000" : "no-cache" };
+            // Browsers keep Emby's index.html over plugin updates (its ETag only knows the Emby version),
+            // so the address in the script tag stays the same and the script is never taken from the cache.
+            var headers = new Dictionary<string, string> { ["Cache-Control"] = "no-cache" };
             return resultFactory.GetResult(Request, stream, contentType + "; charset=utf-8", headers);
         }
     }

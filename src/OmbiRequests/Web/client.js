@@ -244,6 +244,7 @@
     var state = {
         userId: null,
         status: null,
+        statusLoaded: false,
         statusRetryAt: 0,
         lang: 'en'
     };
@@ -414,6 +415,10 @@
     document.addEventListener('ombi-status-changed', function (e) {
         var detail = e.detail;
         document.querySelectorAll('.ombi-card[data-type="' + detail.MediaType + '"][data-id="' + detail.TmdbId + '"]').forEach(function (card) {
+            // "All requests" has a row per season request: only the row acted on changes, which it does itself.
+            if (card.parentNode.__ombiRows) {
+                return;
+            }
             var items = card.parentNode.__ombiItems || [];
             items.forEach(function (i) {
                 if (i.MediaType === detail.MediaType && i.TmdbId === detail.TmdbId) {
@@ -853,10 +858,15 @@
         box.innerHTML = quotas.length ? '<i class="md-icon">info_outline</i><span>' + esc(quotas.map(quotaText).join(' · ')) + '</span>' : '';
     }
 
-    /** Reloads the status after a request, for the quota. */
+    /** Loads the status with the quota, at the start and after a request. */
     function refreshStatus() {
+        var userId = state.userId;
         api('Status').then(function (status) {
+            if (state.userId !== userId || status.Temporary) {
+                return;
+            }
             state.status = status;
+            rememberStatus(userId, status);
             document.dispatchEvent(new CustomEvent('ombi-quota-changed'));
         }, function () { });
     }
@@ -2015,14 +2025,53 @@
 
     // ---------- bootstrap ----------
 
+    function statusKey(userId) {
+        return 'ombirequests-status-' + userId;
+    }
+
+    /** The last status per user, so the menu entry is there at once and does not wait for the server. */
+    function rememberStatus(userId, status) {
+        try {
+            localStorage.setItem(statusKey(userId), JSON.stringify(Object.assign({}, status, { OmbiUser: null, Quotas: [] })));
+        } catch (err) { /* no storage: the entry appears with the server's answer */ }
+    }
+
+    function recallStatus(userId) {
+        try {
+            var status = JSON.parse(localStorage.getItem(statusKey(userId)));
+            return status && typeof status === 'object' ? status : null;
+        } catch (err) {
+            return null;
+        }
+    }
+
+    function useStatus(status) {
+        state.status = status;
+        state.lang = status.Language === 'de' ? 'de' : 'en';
+    }
+
     function loadStatus(userId) {
+        state.statusLoaded = false;
         state.statusRetryAt = Date.now() + 30000;
-        api('Status').then(function (status) {
+        // Without the quotas, which Ombi has to calculate; they follow with refreshStatus.
+        api('Status', { Quick: true }).then(function (status) {
             if (state.userId !== userId) {
                 return;
             }
-            state.status = status;
-            state.lang = status.Language === 'de' ? 'de' : 'en';
+            if (status.Temporary) {
+                // Ombi did not answer: what was known before is better, and tick() asks again.
+                if (!state.status) {
+                    useStatus(status);
+                }
+                console.warn('[Ombi Requests] ' + status.Message + ' Retrying in 30s.');
+                return;
+            }
+            state.statusLoaded = true;
+            useStatus(status);
+            rememberStatus(userId, status);
+            if (status.CanRequest) {
+                refreshStatus();
+            }
             if (!status.Configured || !status.WebIntegration) {
                 console.info('[Ombi Requests] web integration is disabled in the plugin settings.');
             } else if (status.CanRequest) {
@@ -2031,7 +2080,11 @@
                 console.warn('[Ombi Requests] ' + status.Message);
             }
         }, function (err) {
-            console.warn('[Ombi Requests] status check failed, retrying in 30s:', err.message);
+            if (state.userId === userId) {
+                // E.g. Emby is just starting: ask again soon.
+                state.statusRetryAt = Date.now() + 5000;
+            }
+            console.warn('[Ombi Requests] status check failed, retrying in 5s:', err.message);
         });
     }
 
@@ -2045,13 +2098,17 @@
             channelViews = {};
             viewItems = {};
             if (userId) {
+                var known = recallStatus(userId);
+                if (known) {
+                    useStatus(known);
+                }
                 loadStatus(userId);
             }
-        } else if (userId && !state.status && Date.now() > state.statusRetryAt) {
+        } else if (userId && !state.statusLoaded && Date.now() > state.statusRetryAt) {
             loadStatus(userId);
         }
 
-        if (state.status && state.status.Configured && state.status.WebIntegration) {
+        if (state.status) {
             installUi();
         }
     }

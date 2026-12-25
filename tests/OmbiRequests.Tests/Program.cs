@@ -74,7 +74,7 @@ config.CatalogTvCount = 120;
 config.CatalogUpdateIntervalDays = 7;
 var ombi = plugin.OmbiClient;
 var service = plugin.RequestService;
-TitleCatalog NewCatalog() => new TitleCatalog(dataDir, json, ombi, service, () => config, new Lazy<ILibraryManager>(() => library), logger);
+TitleCatalog NewCatalog() => new TitleCatalog(dataDir, json, ombi, service, () => config, logger);
 
 // ---------------------------------------------------------------------------------------------
 Section("User matching");
@@ -736,8 +736,15 @@ Check("shown again: from the cache, same titles", ListCalls("upcoming") + " " + 
 again[0].Status = "Changed";
 Check("every caller gets its own copies", (await service.DiscoverAsync(boss, null, "movie:upcoming", 40, CancellationToken.None))[0].Status != "Changed", true);
 await service.RequestAsync(boss, "movie", firstLoad[0].TmdbId, TvRequestScope.All, null, null, CancellationToken.None);
-await service.DiscoverAsync(boss, null, "movie:upcoming", 40, CancellationToken.None);
-Check("a request reloads the page with the title, not the others", ListCalls("upcoming"), 3);
+var afterRequest = await service.DiscoverAsync(boss, null, "movie:upcoming", 40, CancellationToken.None);
+Check("after a request the list is there at once, with the new state", afterRequest[0].Status, "Requested");
+await WaitFor(() => ListCalls("upcoming") >= 3);
+Check("only the page with the title is loaded again, in the background", ListCalls("upcoming"), 3);
+await service.WarmUpAsync(CancellationToken.None);
+var loadedAhead = ombiServer.Calls.Count(c => c.Path.StartsWith("/api/v2/Search/movie/popular/", StringComparison.Ordinal));
+await service.DiscoverAsync(UserManagerProxy.Anna, OmbiIdentity.ForAlias("someone"), "movie:popular", 40, CancellationToken.None);
+Check("lists loaded ahead serve everybody with the channel's language",
+    ombiServer.Calls.Count(c => c.Path.StartsWith("/api/v2/Search/movie/popular/", StringComparison.Ordinal)), loadedAhead);
 
 // ---------------------------------------------------------------------------------------------
 Section("Ombi or its proxy busy (503)");
@@ -782,6 +789,154 @@ UserAccess.ApplyFolderUsers(embyUsers, everybody, "7,8", "ours", channelIds, acc
 Check("given back: all channels again", embyUsers.GetUserPolicy(UserManagerProxy.Anna).EnableAllChannels, true);
 Check("channel list without the requests channel: nothing changes", UserAccess.ApplyFolderUsers(embyUsers, everybody, "7", "ours", new List<string> { "other" }, accessLog), 0);
 UserManagerProxy.Policies.Clear();
+
+// ---------------------------------------------------------------------------------------------
+Section("Refresh only when something changed, and only as deep as needed");
+await channel.RefreshAsync();
+ChannelManagerProxy.Folders.Clear();
+await channel.RefreshAsync();
+Check("nothing changed: Emby does not read the channel", ChannelManagerProxy.Folders.Count, 0);
+OmbiChannel.ForgetListed("movie", 200001);
+await channel.RefreshAsync();
+Check("after a request it is read, without the series of the catalog",
+    ChannelManagerProxy.Folders.Contains("ombirequests|list|movie:nowplaying") + " " + ChannelManagerProxy.Folders.Count(f => f.StartsWith("ombirequests|tv|", StringComparison.Ordinal) && f.EndsWith("|tv:all", StringComparison.Ordinal)), "True 0");
+
+config.ChannelMovieListSize = 30;
+var fullList = (await Children("ombirequests|list|movie:popular")).Count;
+ombiServer.FailPaths.Add("/api/v2/Search/movie/popular/20/");
+service.GetType().GetField("listPages", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).SetValue(service,
+    Activator.CreateInstance(service.GetType().GetField("listPages", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).FieldType));
+await RootFolders();
+Check("a list of which a later page fails keeps all its titles", (await Children("ombirequests|list|movie:popular")).Count, fullList);
+ombiServer.FailPaths.Clear();
+Check("folders are not written again when they are unchanged",
+    (await channel.GetChannelItems(new MediaBrowser.Controller.Channels.InternalChannelItemQuery(), CancellationToken.None)).Items.Count(i => i.ForceUpdate), 0);
+
+// ---------------------------------------------------------------------------------------------
+Section("Library: read once for all titles of a page");
+await service.DiscoverAsync(boss, await service.GetIdentityAsync(boss, CancellationToken.None), "movie:popular", 40, CancellationToken.None);
+LibraryProxy.Queries = 0;
+await service.DiscoverAsync(boss, await service.GetIdentityAsync(boss, CancellationToken.None), "movie:popular", 40, CancellationToken.None);
+Check("no query per title", LibraryProxy.Queries, 0);
+
+// ---------------------------------------------------------------------------------------------
+Section("Withdrawing a whole series from \"My requests\" (sent as seasons)");
+ombiServer.TvRequests.Add(FakeOmbi.ChildRequest(120, 590010, "anna", new[] { 1, 2 }));
+seasonWishes.Add("tv", 590010, 8);
+Check("the user's own wish for the whole series does not keep it",
+    (await seasonService.WithdrawAsync(UserManagerProxy.Anna, "tv", 590010, new List<int> { 1, 2 }, CancellationToken.None)).Success + " " + ChildExists(120) + " " + seasonWishes.Users("tv", 590010).Count,
+    "True False 0");
+ombiServer.TvRequests.Add(FakeOmbi.ChildRequest(121, 590011, "anna", new[] { 1, 2 }));
+seasonWishes.Add("tv", 590011, 8);
+seasonWishes.Add("tv", 590011, 7, new List<int> { 2 });
+Check("somebody else's wish still does",
+    (await seasonService.WithdrawAsync(UserManagerProxy.Anna, "tv", 590011, new List<int> { 1, 2 }, CancellationToken.None)).Success + " " + ChildExists(121), "False True");
+
+// ---------------------------------------------------------------------------------------------
+Section("Heart on, off and on again in quick succession");
+channelMovie = new Video { ExternalId = "ombirequests|movie|100060", InternalId = 63 };
+SessionManagerProxy.Messages.Clear();
+Heart(true);
+Heart(false);
+Heart(true);
+Heart(true);
+await WaitFor(() => SessionManagerProxy.Messages.Count >= 3);
+await Task.Delay(200);
+Check("every change counts, one after another; the same state twice does not",
+    string.Join(", ", SessionManagerProxy.Messages.Where(m => m.SessionId == "boss-web").Select(m => m.Header)), "Anfrage gesendet, Anfrage zurückgezogen, Anfrage gesendet");
+Check("requested at the end", ombiServer.MovieRequests.Count(r => (int)r["theMovieDbId"] == 100060), 1);
+
+// ---------------------------------------------------------------------------------------------
+Section("Availability that comes and goes, failing lookups, damaged files");
+SessionManagerProxy.Messages.Clear();
+var flipping = new AvailabilityNotifier(Fake.Create<IUserManager, UserManagerProxy>(), Fake.Create<ISessionManager, SessionManagerProxy>(), paths, json, logManager);
+await flipping.CheckAsync();
+SessionManagerProxy.Messages.Clear();
+ombiServer.MovieRequests.First(r => (int)r["id"] == 1)["available"] = false;
+await flipping.CheckAsync();
+ombiServer.MovieRequests.First(r => (int)r["id"] == 1)["available"] = true;
+await flipping.CheckAsync();
+Check("no second message when Ombi loses the availability for a while", SessionManagerProxy.Messages.Count, 0);
+flipping.Dispose();
+
+var failing = new CatalogEntry { MediaType = "tv", TmdbId = 1 };
+var lookupNow = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+var pauses = new List<double>();
+for (var i = 0; i < 4; i++)
+{
+    failing.LookupFailed(lookupNow);
+    pauses.Add((failing.NextLookupUtc.Value - lookupNow).TotalDays);
+}
+Check("a lookup that keeps failing waits longer each time (days)", string.Join(",", pauses), "1,7,30,30");
+
+var backupFile = new DataFile<List<string>>(dataDir, "backup-test.json", json, logger);
+backupFile.Save(new List<string> { "first" });
+backupFile.Save(new List<string> { "second" });
+File.WriteAllText(Path.Combine(dataDir, "backup-test.json"), "{ broken");
+Check("damaged file: the content before the last save", string.Join(",", backupFile.Load()) + " " + backupFile.LoadFailed, "first False");
+File.WriteAllText(Path.Combine(dataDir, "backup-test.json"), "{ broken");
+File.WriteAllText(Path.Combine(dataDir, "backup-test.json.bak"), "{ broken");
+Check("nothing readable is told", backupFile.Load().Count + " " + backupFile.LoadFailed, "0 True");
+
+var brokenDir = Path.Combine(dataDir, "broken");
+Directory.CreateDirectory(brokenDir);
+File.WriteAllText(Path.Combine(brokenDir, "ombirequests-catalog.json"), "{ broken");
+var brokenResult = "no error";
+try
+{
+    await new TitleCatalog(brokenDir, json, ombi, service, () => config, logger).GetEntriesAsync(CancellationToken.None);
+}
+catch (InvalidOperationException)
+{
+    brokenResult = "error";
+}
+Check("unreadable catalog: an error, so Emby keeps the titles", brokenResult, "error");
+
+var builtBefore = new CatalogEntry { MediaType = "movie", TmdbId = 100010, Status = "None" };
+var stored = afterFailedTv.First(e => e.TmdbId == 100010);
+stored.ListedStatus = null;
+builtBefore.PosterUrl = stored.PosterUrl;
+reloaded.MarkListed(new[] { builtBefore });
+Check("a trailer found while Emby reads the channel is still to be sent", stored.ListedTrailer == null && stored.HasUnlistedChanges(), true);
+
+// ---------------------------------------------------------------------------------------------
+Section("Menu entry of the web app");
+var release = new TaskCompletionSource<bool>();
+ombiServer.HoldPath = "/api/v2/Search/tv/moviedb/";
+ombiServer.HoldUntil = release.Task;
+var slowCalls = Enumerable.Range(0, 6).Select(_ => ombi.GetTvAsync(null, 500002, CancellationToken.None)).ToList();
+await Task.Delay(300);
+var statusCall = service.GetStatusAsync(boss, CancellationToken.None);
+Check("the status does not wait for slow series details", await Task.WhenAny(statusCall, Task.Delay(5000)) == statusCall && slowCalls.All(c => !c.IsCompleted), true);
+release.SetResult(true);
+await Task.WhenAll(slowCalls);
+ombiServer.HoldPath = null;
+
+ombiServer.Calls.Clear();
+var quickStatus = await service.GetStatusAsync(boss, CancellationToken.None, withQuotas: false);
+Check("the quick status asks Ombi for no quotas", quickStatus.CanRequest + " " + ombiServer.Calls.Count(c => c.Path.Contains("quota", StringComparison.OrdinalIgnoreCase) || c.Path.Contains("remaining", StringComparison.OrdinalIgnoreCase)), "True 0");
+
+var appHostProxy = Fake.Create<MediaBrowser.Controller.IServerApplicationHost, AppHostProxy>();
+var injector = new OmbiRequests.Web.WebAppInjector(Fake.Create<IServerConfigurationManager, ServerConfigProxy>(), appHostProxy, logger);
+var webSource = Path.Combine(PathsProxy.DataPath, "dashboard-ui");
+void OldCopy(string emby)
+{
+    Directory.CreateDirectory(injector.CopyPath);
+    File.WriteAllText(Path.Combine(injector.CopyPath, "index.html"), "<body><script src=\"../OmbiRequests/web/client.js?v=0123456789ab\" defer></script></body>");
+    File.WriteAllText(Path.Combine(injector.CopyPath, ".ombirequests"), emby + "|0123456789ab|" + webSource);
+    ServerConfigProxy.Configuration.DashboardSourcePath = injector.CopyPath;
+}
+
+OldCopy(appHostProxy.ApplicationVersion?.ToString());
+injector.DisableIfOutdated();
+injector.DisableIfOutdated();
+Check("a plugin update keeps the web app copy and changes only the script tag",
+    injector.IsActive + " " + File.ReadAllText(Path.Combine(injector.CopyPath, "index.html")),
+    "True <body><script src=\"../OmbiRequests/web/client.js\" defer></script></body>");
+OldCopy("1.2.3.4");
+injector.DisableIfOutdated();
+Check("the copy of another Emby version is not served", injector.IsActive, false);
+ServerConfigProxy.Configuration.DashboardSourcePath = null;
 
 // ---------------------------------------------------------------------------------------------
 Directory.Delete(dataDir, true);

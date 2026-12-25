@@ -4,6 +4,7 @@ using System.IO;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Channels;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Drawing;
@@ -27,6 +28,7 @@ namespace OmbiRequests
         private readonly Lazy<ILibraryManager> libraryManager;
         private readonly Lazy<ITaskManager> taskManager;
         private readonly Lazy<IUserManager> userManager;
+        private readonly Lazy<IChannelManager> channelManager;
         private List<IPluginUIPageController> pages;
 
         public Plugin(
@@ -47,7 +49,8 @@ namespace OmbiRequests
             RequestService = new RequestService(OmbiClient, () => Configuration, serverConfig, libraryManager, Logger,
                 new RequestInterest(applicationPaths.DataPath, jsonSerializer, Logger), userManager);
             taskManager = new Lazy<ITaskManager>(() => appHost.Resolve<ITaskManager>());
-            Catalog = new TitleCatalog(applicationPaths.DataPath, jsonSerializer, OmbiClient, RequestService, () => Configuration, libraryManager, Logger);
+            Catalog = new TitleCatalog(applicationPaths.DataPath, jsonSerializer, OmbiClient, RequestService, () => Configuration, Logger);
+            channelManager = new Lazy<IChannelManager>(() => appHost.Resolve<IChannelManager>());
 
             WebAppInjector = new WebAppInjector(serverConfig, appHost, Logger);
             WebAppInjector.DisableIfOutdated();
@@ -66,6 +69,8 @@ namespace OmbiRequests
         public ITaskManager TaskManager => taskManager.Value;
 
         public IUserManager UserManager => userManager.Value;
+
+        public IChannelManager ChannelManager => channelManager.Value;
 
         public override string Name => PluginName;
 

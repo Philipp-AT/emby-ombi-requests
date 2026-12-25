@@ -315,6 +315,9 @@ namespace OmbiRequests.Configuration
                     check.HasValue ? Time(check.Value) : "pending", Diagnostics.NotificationsSent, Channel.AvailabilityNotifier.Current?.PendingCount ?? 0);
             UI.DiagnosticsNotifications.Status = plugin.Configuration.EnableAvailableNotifications ? ItemStatus.Succeeded : ItemStatus.Unavailable;
 
+            UI.DiagnosticsLoad.StatusText = Diagnostics.Load;
+            UI.DiagnosticsLoad.Status = ItemStatus.Succeeded;
+
             var error = Diagnostics.LastError;
             UI.DiagnosticsError.StatusText = error == null ? "No errors since Emby's start." : Time(error.Item1) + ": " + error.Item2;
             UI.DiagnosticsError.Status = error == null ? ItemStatus.Succeeded : ItemStatus.Failed;

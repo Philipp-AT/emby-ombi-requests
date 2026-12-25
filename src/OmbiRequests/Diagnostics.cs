@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Threading;
 
 namespace OmbiRequests
 {
@@ -31,6 +33,62 @@ namespace OmbiRequests
         public static DateTime? LastNotificationCheck { get; set; }
 
         public static int NotificationsSent { get; set; }
+
+        // What the plugin makes Emby and Ombi do, to judge whether it can be the reason for a slow server.
+        private static readonly DateTime CountedSince = DateTime.UtcNow;
+        private static int refreshes, refreshesSkipped, folderReads, itemsSent, itemWrites, libraryReads, ombiCalls, ombiWaiting, ombiWaitingMax;
+        private static long refreshMs, libraryMs, ombiWaitMs;
+
+        /// <summary>Emby read the channel because the plugin asked for it.</summary>
+        public static void Refreshed(TimeSpan duration)
+        {
+            Interlocked.Increment(ref refreshes);
+            Interlocked.Add(ref refreshMs, (long)duration.TotalMilliseconds);
+        }
+
+        /// <summary>Nothing had changed, so Emby did not have to read the channel.</summary>
+        public static void RefreshSkipped() => Interlocked.Increment(ref refreshesSkipped);
+
+        /// <param name="changed">Items Emby writes again.</param>
+        public static void FolderRead(int changed)
+        {
+            Interlocked.Increment(ref folderReads);
+            Interlocked.Add(ref itemsSent, changed);
+        }
+
+        /// <summary>The plugin wrote a channel item itself.</summary>
+        public static void ItemWritten() => Interlocked.Increment(ref itemWrites);
+
+        /// <summary>All movies or all series of the library were read.</summary>
+        public static void LibraryRead(TimeSpan duration)
+        {
+            Interlocked.Increment(ref libraryReads);
+            Interlocked.Add(ref libraryMs, (long)duration.TotalMilliseconds);
+        }
+
+        public static void OmbiCallQueued()
+        {
+            var waiting = Interlocked.Increment(ref ombiWaiting);
+            int max;
+            while (waiting > (max = Volatile.Read(ref ombiWaitingMax)) && Interlocked.CompareExchange(ref ombiWaitingMax, waiting, max) != max)
+            {
+            }
+        }
+
+        public static void OmbiCallStarted(TimeSpan waited)
+        {
+            Interlocked.Decrement(ref ombiWaiting);
+            Interlocked.Increment(ref ombiCalls);
+            Interlocked.Add(ref ombiWaitMs, (long)waited.TotalMilliseconds);
+        }
+
+        /// <summary>The counters since Emby's start in one line, for the settings page and Emby's log.</summary>
+        public static string Load => string.Format(CultureInfo.InvariantCulture,
+            "In {0:0.0} h: {1:N0} channel refreshes ({2:N0} s in total) and {3:N0} skipped because nothing had changed, {4:N0} folders read, "
+            + "{5:N0} changed items sent to Emby, {6:N0} items written by the plugin, library read {7:N0} times ({8:N0} s in total), "
+            + "{9:N0} calls to Ombi (waited {10:N0} s for a free slot in total, at most {11:N0} at once).",
+            (DateTime.UtcNow - CountedSince).TotalHours, refreshes, Interlocked.Read(ref refreshMs) / 1000, refreshesSkipped, folderReads,
+            itemsSent, itemWrites, libraryReads, Interlocked.Read(ref libraryMs) / 1000, ombiCalls, Interlocked.Read(ref ombiWaitMs) / 1000, ombiWaitingMax);
 
         public static void Error(string message)
         {

@@ -257,6 +257,8 @@ namespace OmbiRequests.Configuration
 
         public StatusItem DiagnosticsIssues { get; set; } = new StatusItem("Problem reports", string.Empty, ItemStatus.Unavailable);
 
+        public StatusItem DiagnosticsLoad { get; set; } = new StatusItem("Load caused by the plugin", string.Empty, ItemStatus.Unavailable);
+
         public StatusItem DiagnosticsError { get; set; } = new StatusItem("Last error", string.Empty, ItemStatus.Unavailable);
 
         public static SettingsUI FromConfiguration(PluginConfiguration config)

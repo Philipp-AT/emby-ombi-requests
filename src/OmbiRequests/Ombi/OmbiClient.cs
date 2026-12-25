@@ -110,6 +110,12 @@ namespace OmbiRequests.Ombi
         /// </summary>
         private static readonly SemaphoreSlim Parallel = new SemaphoreSlim(4);
 
+        /// <summary>
+        /// Lists and series details (ListTimeout) take at most three of the four slots, so quick calls
+        /// (users, quotas, requests) never wait for them: the menu entry of the web app depends on those.
+        /// </summary>
+        private static readonly SemaphoreSlim ParallelSlow = new SemaphoreSlim(3);
+
         /// <summary>Waits before a read is tried again after Ombi or its proxy answered "busy" (429, 502-504).</summary>
         private static readonly TimeSpan[] RetryDelays = { TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3) };
 
@@ -195,6 +201,46 @@ namespace OmbiRequests.Ombi
                    && string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
         }
 
+        private static readonly TimeSpan UserCacheMaxAge = TimeSpan.FromHours(1);
+        private int refreshingUsers;
+
+        private void RefreshUsersInBackground(string key)
+        {
+            if (Interlocked.Exchange(ref refreshingUsers, 1) == 1)
+            {
+                return;
+            }
+
+            Task.Run(async () =>
+            {
+                try
+                {
+                    var users = await SendAsync<List<OmbiUser>>(HttpMethod.Get, "api/v1/Identity/Users", null, null, CancellationToken.None).ConfigureAwait(false);
+                    await userCacheLock.WaitAsync().ConfigureAwait(false);
+                    try
+                    {
+                        if (users != null && cachedUsersKey == key)
+                        {
+                            cachedUsers = users;
+                            cachedUsersTime = DateTime.UtcNow;
+                        }
+                    }
+                    finally
+                    {
+                        userCacheLock.Release();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    logger.Debug("Reloading Ombi's users failed, the known ones stay: {0}", ex.Message);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref refreshingUsers, 0);
+                }
+            });
+        }
+
         public async Task<IReadOnlyList<OmbiUser>> GetUsersAsync(CancellationToken cancellationToken)
         {
             var config = Config;
@@ -206,6 +252,13 @@ namespace OmbiRequests.Ombi
                 var known = cachedUsers != null && cachedUsersKey == key;
                 if (known && DateTime.UtcNow - cachedUsersTime <= UserCacheDuration)
                 {
+                    return cachedUsers;
+                }
+
+                if (known && DateTime.UtcNow - cachedUsersTime <= UserCacheMaxAge)
+                {
+                    // Every page of the web app needs the user: nobody waits for the new list.
+                    RefreshUsersInBackground(key);
                     return cachedUsers;
                 }
 
@@ -289,7 +342,8 @@ namespace OmbiRequests.Ombi
 
         public Task<TvDetails> GetTvAsync(OmbiIdentity identity, int tmdbId, CancellationToken cancellationToken)
         {
-            return SendAsync<TvDetails>(HttpMethod.Get, "api/v2/Search/tv/moviedb/" + tmdbId, identity, null, cancellationToken);
+            // Ombi loads every season from TMDb; shows with hundreds of seasons take more than 30 seconds.
+            return SendAsync<TvDetails>(Config, HttpMethod.Get, "api/v2/Search/tv/moviedb/" + tmdbId, identity, null, cancellationToken, ListTimeout);
         }
 
         public Task<List<SearchMovie>> GetMovieListAsync(OmbiIdentity identity, string list, int start, int count, CancellationToken cancellationToken)
@@ -469,7 +523,30 @@ namespace OmbiRequests.Ombi
             {
                 HttpResponseMessage response;
                 var limit = timeout ?? DefaultTimeout;
-                await Parallel.WaitAsync(cancellationToken).ConfigureAwait(false);
+                var slow = limit > DefaultTimeout;
+                var hasSlowSlot = false;
+                var queued = DateTime.UtcNow;
+                Diagnostics.OmbiCallQueued();
+                try
+                {
+                    if (slow)
+                    {
+                        await ParallelSlow.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        hasSlowSlot = true;
+                    }
+
+                    await Parallel.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (hasSlowSlot)
+                {
+                    ParallelSlow.Release();
+                    throw;
+                }
+                finally
+                {
+                    Diagnostics.OmbiCallStarted(DateTime.UtcNow - queued);
+                }
+
                 try
                 {
                     using (var request = CreateRequest(config, method, url, identity, payload))
@@ -502,6 +579,10 @@ namespace OmbiRequests.Ombi
                 finally
                 {
                     Parallel.Release();
+                    if (hasSlowSlot)
+                    {
+                        ParallelSlow.Release();
+                    }
                 }
 
                 using (response)

@@ -69,6 +69,7 @@ namespace OmbiRequests.Channel
         {
             // Added: new items. Updated: changed items (the lists are refreshed regularly with ForceUpdate).
             libraryManager.ItemAdded += OnItemChanged;
+            libraryManager.ItemAdded += OnLibraryItemAdded;
             libraryManager.ItemUpdated += OnItemChanged;
             libraryManager.ItemRemoved += OnItemRemoved;
             var plugin = Plugin.Instance;
@@ -84,6 +85,7 @@ namespace OmbiRequests.Channel
         public void Dispose()
         {
             libraryManager.ItemAdded -= OnItemChanged;
+            libraryManager.ItemAdded -= OnLibraryItemAdded;
             libraryManager.ItemUpdated -= OnItemChanged;
             libraryManager.ItemRemoved -= OnItemRemoved;
             var plugin = Plugin.Instance;
@@ -101,6 +103,17 @@ namespace OmbiRequests.Channel
             if (appliedPosters.IsValueCreated)
             {
                 Save();
+            }
+        }
+
+        /// <summary>A new movie or series in the library: the requests page links to it soon.</summary>
+        private static void OnLibraryItemAdded(object sender, ItemChangeEventArgs e)
+        {
+            var item = e.Item;
+            if ((item is MediaBrowser.Controller.Entities.Movies.Movie || item is MediaBrowser.Controller.Entities.TV.Series)
+                && (item.ExternalId == null || !ChannelItemIds.IsOwn(item.ExternalId)))
+            {
+                Plugin.Instance?.RequestService.LibraryIndex.Invalidate();
             }
         }
 
@@ -170,6 +183,7 @@ namespace OmbiRequests.Channel
                 if (update.HasValue)
                 {
                     item.UpdateToRepository(update.Value);
+                    Diagnostics.ItemWritten();
                 }
             }
             catch (Exception ex)
@@ -238,6 +252,7 @@ namespace OmbiRequests.Channel
 
             item.SetProviderId(ChannelItemIds.StatusProviderKey, status);
             item.UpdateToRepository(ItemUpdateType.ImageUpdate);
+            Diagnostics.ItemWritten();
             return 1;
         }
 

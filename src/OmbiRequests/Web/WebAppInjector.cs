@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Plugins;
@@ -15,7 +16,7 @@ namespace OmbiRequests.Web
     /// Loads client.js into Emby's web app without a reverse proxy: Emby serves the web app from
     /// ServerConfiguration.DashboardSourcePath if set, so this keeps a copy of dashboard-ui in Emby's
     /// data folder with the script tag added and points that option to it. The copy is rebuilt for
-    /// every Emby version; until it is ready the original web app is served.
+    /// every Emby version; until it is ready the original web app is served. A plugin update keeps it.
     /// </summary>
     public class WebAppInjector
     {
@@ -38,12 +39,18 @@ namespace OmbiRequests.Web
 
         private string SourcePath => Path.Combine(configurationManager.ApplicationPaths.ApplicationResourcesPath, "dashboard-ui");
 
-        /// <summary>Changes with every build of the plugin, so browsers fetch a new client.js after an update.</summary>
-        public static string BuildId => typeof(Plugin).Assembly.ManifestModule.ModuleVersionId.ToString("N").Substring(0, 12);
+        /// <summary>
+        /// Without the plugin's version: browsers keep index.html over plugin updates, and the script is
+        /// always loaded fresh (see ClientResourcesApi).
+        /// </summary>
+        private const string ScriptTag = "<script src=\"../OmbiRequests/web/client.js\" defer></script>";
 
-        private static string ScriptTag => $"<script src=\"../OmbiRequests/web/client.js?v={BuildId}\" defer></script>";
+        /// <summary>To be increased when copies made by older plugin versions have to be rebuilt.</summary>
+        private const string CopyFormat = "2";
 
-        private string ExpectedMarker => appHost.ApplicationVersion + "|" + BuildId + "|" + SourcePath;
+        private static readonly Regex OldScriptTag = new Regex("<script src=\"\\.\\./OmbiRequests/web/client\\.js\\?v=[0-9a-f]+\" defer></script>");
+
+        private string ExpectedMarker => appHost.ApplicationVersion + "|" + CopyFormat + "|" + SourcePath;
 
         public bool IsActive => PathEquals(configurationManager.Configuration.DashboardSourcePath, CopyPath);
 
@@ -69,7 +76,7 @@ namespace OmbiRequests.Web
         {
             try
             {
-                if (IsActive && ReadMarker() != ExpectedMarker)
+                if (IsActive && ReadMarker() != ExpectedMarker && !TryUpgradeCopy())
                 {
                     logger.Info("Web app copy is outdated, serving Emby's original web app until it is rebuilt.");
                     SetDashboardSourcePath(null);
@@ -79,6 +86,30 @@ namespace OmbiRequests.Web
             {
                 logger.ErrorException("Checking the web app copy failed", ex);
             }
+        }
+
+        /// <summary>
+        /// Up to 0.9.1 the copy belonged to one plugin build, with its id in the marker and the script
+        /// tag. For the same Emby version only the tag has to change, so the menu entry stays.
+        /// </summary>
+        private bool TryUpgradeCopy()
+        {
+            var parts = (ReadMarker() ?? string.Empty).Split(new[] { '|' }, 3);
+            if (parts.Length != 3 || parts[0] != string.Concat(appHost.ApplicationVersion) || !Regex.IsMatch(parts[1], "^[0-9a-f]{12}$") || parts[2] != SourcePath)
+            {
+                return false;
+            }
+
+            var indexPath = Path.Combine(CopyPath, "index.html");
+            var html = File.ReadAllText(indexPath, Encoding.UTF8);
+            if (!OldScriptTag.IsMatch(html))
+            {
+                return false;
+            }
+
+            File.WriteAllText(indexPath, OldScriptTag.Replace(html, ScriptTag), new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(CopyPath, MarkerFileName), ExpectedMarker);
+            return true;
         }
 
         public void Apply(bool enabled)
