@@ -917,6 +917,35 @@ var quickStatus = await service.GetStatusAsync(boss, CancellationToken.None, wit
 Check("the quick status asks Ombi for no quotas", quickStatus.CanRequest + " " + ombiServer.Calls.Count(c => c.Path.Contains("quota", StringComparison.OrdinalIgnoreCase) || c.Path.Contains("remaining", StringComparison.OrdinalIgnoreCase)), "True 0");
 
 // ---------------------------------------------------------------------------------------------
+Section("Tag for API clients");
+Check("channel titles bring the tag, folders do not",
+    string.Join(",", (await Children("ombirequests|list|movie:popular"))[0].Tags) + " / " + ((await channel.GetChannelItems(new MediaBrowser.Controller.Channels.InternalChannelItemQuery(), CancellationToken.None)).Items[0].Tags?.Count ?? 0), "request-placeholder / 0");
+var untaggedMovie = new MediaBrowser.Controller.Entities.Movies.Movie { ExternalId = "ombirequests|movie|700001", InternalId = 701 };
+untaggedMovie.MarkTaggedItemsLoaded(); // Emby loads tags with the first read and would replace these.
+untaggedMovie.SetTags(new[] { "own" });
+var taggedSeries = new MediaBrowser.Controller.Entities.TV.Series { ExternalId = "ombirequests|tv|700002|tv:all", InternalId = 702, PresentationUniqueKey = "ombirequests|tv|700002" };
+taggedSeries.MarkTaggedItemsLoaded();
+taggedSeries.SetTags(new[] { "request-placeholder" });
+var foreignMovie = new MediaBrowser.Controller.Entities.Movies.Movie { ExternalId = "other|1", InternalId = 703 };
+var itemsBefore = LibraryProxy.ByExternalId.ToList();
+LibraryProxy.ByExternalId.Clear();
+LibraryProxy.ByExternalId.AddRange(new BaseItem[] { untaggedMovie, taggedSeries, foreignMovie });
+foreach (var item in LibraryProxy.ByExternalId)
+{
+    LibraryProxy.ById[item.InternalId] = item;
+}
+
+LibraryProxy.ChannelEntity = new MediaBrowser.Controller.Channels.Channel { InternalId = 99 };
+LibraryProxy.Updates.Clear();
+await updater.TagOldItemsAsync(TimeSpan.Zero, CancellationToken.None);
+await updater.TagOldItemsAsync(TimeSpan.Zero, CancellationToken.None);
+Check("titles of older versions get it once, own tags stay", string.Join(",", untaggedMovie.Tags) + " " + string.Join(",", LibraryProxy.Updates), "own,request-placeholder ombirequests|movie|700001");
+Check("other items stay untouched", foreignMovie.Tags.Length, 0);
+LibraryProxy.ChannelEntity = null;
+LibraryProxy.ByExternalId.Clear();
+LibraryProxy.ByExternalId.AddRange(itemsBefore);
+
+// ---------------------------------------------------------------------------------------------
 Section("Fewer calls to Ombi: search, library pages, request lists");
 int ShowCalls() => ombiServer.Calls.Count(c => c.Path.StartsWith("/api/v2/Search/tv/moviedb/", StringComparison.Ordinal));
 int RequestListCalls() => ombiServer.Calls.Count(c => c.Path.StartsWith("/api/v2/Requests/", StringComparison.Ordinal));

@@ -34,6 +34,12 @@ namespace OmbiRequests.Channel
         /// <summary>Provider id key holding the trailer link of a title (read by <see cref="ChannelItemUpdater"/>).</summary>
         public const string TrailerProviderKey = "OmbiTrailer";
 
+        /// <summary>
+        /// Tag of every movie and series in the channel, so API clients can leave them out
+        /// (ExcludeTags). Emby's apps may show it, hence the neutral name.
+        /// </summary>
+        public const string PlaceholderTag = "request-placeholder";
+
         private const string Prefix = "ombirequests|";
 
         /// <summary>The lists a series can be in, see <see cref="Series"/>.</summary>

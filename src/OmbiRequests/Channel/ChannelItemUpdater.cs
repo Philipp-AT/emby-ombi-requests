@@ -7,11 +7,13 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MediaBrowser.Common.Configuration;
+using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Plugins;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Logging;
+using MediaBrowser.Model.Querying;
 using MediaBrowser.Model.Serialization;
 using OmbiRequests.Requests;
 
@@ -39,6 +41,8 @@ namespace OmbiRequests.Channel
     /// <item>Placeholder videos: a movie's media source is the video of its state (see
     /// <see cref="PlaceholderVideos"/>); it follows the state here, also after a request, and items from
     /// before this version get one without waiting for the channel refresh.</item>
+    /// <item>Tag: every title carries <see cref="ChannelItemIds.PlaceholderTag"/>. New items bring it along;
+    /// those of older versions get it once in the background.</item>
     /// </list>
     /// </summary>
     public class ChannelItemUpdater : IServerEntryPoint
@@ -54,6 +58,14 @@ namespace OmbiRequests.Channel
         private readonly object saveLock = new object();
         private readonly Lazy<ConcurrentDictionary<long, string>> appliedPosters;
         private Timer saveTimer;
+
+        /// <summary>After the start of Emby, when the most work is done.</summary>
+        private static readonly TimeSpan TagDelay = TimeSpan.FromMinutes(3);
+
+        /// <summary>Between two items: thousands of writes in a row would slow down Emby.</summary>
+        private static readonly TimeSpan TagPause = TimeSpan.FromMilliseconds(100);
+
+        private readonly CancellationTokenSource stopped = new CancellationTokenSource();
 
         public ChannelItemUpdater(ILibraryManager libraryManager, IApplicationPaths applicationPaths, IJsonSerializer json, ILogManager logManager)
         {
@@ -80,10 +92,28 @@ namespace OmbiRequests.Channel
                 // Before anyone plays a movie; the channel refresh checks them again (language changes).
                 PlaceholderVideos.EnsureFiles(dataPath, plugin.RequestService.IsGerman, logger);
             }
+
+            Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(TagDelay, stopped.Token).ConfigureAwait(false);
+                    await TagOldItemsAsync(TagPause, stopped.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Emby stops; the rest follows after the next start.
+                }
+                catch (Exception ex)
+                {
+                    logger.ErrorException("Tagging the channel items of an older version failed, tried again after the next start", ex);
+                }
+            });
         }
 
         public void Dispose()
         {
+            stopped.Cancel();
             libraryManager.ItemAdded -= OnItemChanged;
             libraryManager.ItemAdded -= OnLibraryItemAdded;
             libraryManager.ItemUpdated -= OnItemChanged;
@@ -105,6 +135,53 @@ namespace OmbiRequests.Channel
                 Save();
             }
         }
+
+        /// <summary>
+        /// Titles created before the tag existed. A forced channel refresh would also queue a metadata
+        /// refresh for each of them; this only writes the item.
+        /// </summary>
+        internal async Task TagOldItemsAsync(TimeSpan pause, CancellationToken cancellationToken)
+        {
+            var name = OmbiChannel.RegisteredName;
+            var channel = name == null ? null : libraryManager.GetItemById(libraryManager.GetNewItemId("Channel " + name, typeof(MediaBrowser.Controller.Channels.Channel)));
+            if (channel == null)
+            {
+                return;
+            }
+
+            var untagged = libraryManager.GetItemList(new InternalItemsQuery
+                {
+                    IncludeItemTypes = new[] { "Movie", "Series" },
+                    AncestorIds = new[] { channel.InternalId },
+                    ExcludeTags = new[] { ChannelItemIds.PlaceholderTag },
+                    DtoOptions = new DtoOptions(false) { Fields = new[] { ItemFields.ExternalId }, EnableImages = false, EnableUserData = false }
+                })
+                .Where(i => i.ExternalId != null && ChannelItemIds.PresentationKey(i.ExternalId) != null)
+                .Select(i => i.InternalId)
+                .ToList();
+
+            var count = 0;
+            foreach (var id in untagged)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                // The complete item: the ones of the query only have some fields and must not be written.
+                var item = libraryManager.GetItemById(id);
+                if (item != null && !HasTag(item))
+                {
+                    OnItemChanged(this, new ItemChangeEventArgs(libraryManager) { Item = item });
+                    count++;
+                    await Task.Delay(pause, cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            if (count > 0)
+            {
+                logger.Info("Requests channel: {0} titles of an older version got the tag {1}", count, ChannelItemIds.PlaceholderTag);
+            }
+        }
+
+        private static bool HasTag(BaseItem item) => item.ContainsTag(ChannelItemIds.PlaceholderTag);
 
         /// <summary>A new movie or series in the library: the requests page links to it soon.</summary>
         private static void OnLibraryItemAdded(object sender, ItemChangeEventArgs e)
@@ -132,6 +209,12 @@ namespace OmbiRequests.Channel
                 if (key != null && item.PresentationUniqueKey != key)
                 {
                     item.PresentationUniqueKey = key;
+                    update = ItemUpdateType.None;
+                }
+
+                if (key != null && !HasTag(item))
+                {
+                    item.SetTags(item.Tags.Concat(new[] { ChannelItemIds.PlaceholderTag }));
                     update = ItemUpdateType.None;
                 }
 

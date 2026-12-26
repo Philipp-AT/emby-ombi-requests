@@ -836,6 +836,7 @@ namespace OmbiRequests.Channel
                 // One decimal, as Emby shows it: TMDb's average moves a little every day, and every change
                 // would write the item again.
                 CommunityRating = item.Rating.HasValue ? (float)Math.Round(item.Rating.Value, 1) : (float?)null,
+                Tags = new List<string> { ChannelItemIds.PlaceholderTag },
                 LockedFields = OwnFields
             };
 

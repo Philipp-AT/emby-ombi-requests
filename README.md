@@ -2,7 +2,7 @@
 
 Ombi Requests is an Emby Server plugin that lets users request movies and series through [Ombi](https://ombi.io) without leaving Emby. In the Emby web app it adds a "Requests" page to the side menu (discover lists, search, title details, "My requests" and, for Ombi admins, "All requests") and a request section below Emby's search field. In all other Emby apps (TV, mobile, Theater) it adds a "Requests" channel in which a movie or series is requested by marking it as a favorite. Every request is made as the user's own Ombi account, so Ombi's permissions, quotas and auto-approval apply. Users never see the name "Ombi".
 
-Version 0.9.3.
+Version 0.9.4.
 
 ## Contents
 
@@ -233,6 +233,25 @@ Emby creates one item per folder, so a movie in "Popular movies" and "All movies
 
 The folders appear after the first import.
 
+### Item counts and API clients
+
+The movies and series in the channel are real items of type `Movie` and `Series` in Emby's database. Dashboards, scripts and other API clients that query the whole server therefore count them as well, and find them in searches and "recently added" lists. To leave them out:
+
+| Endpoint | What to add |
+|---|---|
+| `/Items` | `ExcludeTags=request-placeholder` |
+| `/Items/Counts`, `/Items/Latest` | `ParentId=<library id>`, one call per library (these endpoints have no tag filter) |
+
+Example, the number of movies without the channel's titles (`TotalRecordCount` in the answer):
+
+```
+/Items?Recursive=true&IncludeItemTypes=Movie&ExcludeTags=request-placeholder&Limit=1
+```
+
+Every title in the channel has the tag `request-placeholder` since version 0.9.4. Titles created by older versions get it once in the background, starting 3 minutes after Emby; with thousands of titles this takes several minutes.
+
+The titles keep these types on purpose: a plain `Folder` has no heart in Emby's web app, so series could not be requested, and for a plain `Video` the TV apps show the poster instead of the background.
+
 ## Settings
 
 The settings page is grouped like the sections below. Setting names are as shown in Emby.
@@ -372,6 +391,7 @@ The old v1 request lists (`api/v1/Request/movie`, `api/v1/Request/tvlite`) retur
 
 ## Known limitations
 
+- Titles in the channel are included in Emby's server-wide item counts, see [Item counts and API clients](#item-counts-and-api-clients).
 - The web integration only works in a browser (`http://server:8096/web`). The Emby apps bring their own web client; there the channel is the way to request.
 - There is no free-text search inside the channel: Emby no longer searches channels (`ISearchableChannel` is empty). The "All movies" and "All series" folders make titles findable through Emby's normal search instead.
 - The channel's lists are the same for every user, because Emby lists channel content without a user.

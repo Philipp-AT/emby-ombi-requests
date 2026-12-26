@@ -258,7 +258,8 @@ namespace OmbiRequests.Tests
             var query = (InternalItemsQuery)args[0];
             if (ChannelEntity != null && query.AncestorIds != null && query.AncestorIds.Contains(ChannelEntity.InternalId))
             {
-                return ByExternalId.Where(i => query.IncludeItemTypes.Contains(i.GetType().Name)).ToArray();
+                return ByExternalId.Where(i => query.IncludeItemTypes.Contains(i.GetType().Name)
+                    && !(query.ExcludeTags ?? new string[0]).Any(t => (i.Tags ?? new string[0]).Contains(t))).ToArray();
             }
 
             if (!string.IsNullOrEmpty(query.ExternalId))
