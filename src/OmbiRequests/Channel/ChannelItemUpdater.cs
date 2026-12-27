@@ -241,6 +241,13 @@ namespace OmbiRequests.Channel
                     update = ItemUpdateType.ImageUpdate;
                 }
 
+                // Rows with landscape pictures; channel items never had one.
+                if (!string.IsNullOrEmpty(backdrop) && ChannelItemIds.IsTopList(item.ExternalId) && item.GetImageInfo(ImageType.Thumb, 0) == null)
+                {
+                    item.SetImage(new ItemImageInfo { Path = backdrop, Type = ImageType.Thumb, DateModified = DateTimeOffset.UtcNow }, 0);
+                    update = ItemUpdateType.ImageUpdate;
+                }
+
                 // Trailer link for Emby's trailer button; channel items have no other remote trailers.
                 var trailer = item.GetProviderId(ChannelItemIds.TrailerProviderKey);
                 var trailers = string.IsNullOrEmpty(trailer) ? new string[0] : new[] { trailer };
@@ -251,8 +258,8 @@ namespace OmbiRequests.Channel
                 }
 
                 // The placeholder video of the movie's current state. Compared by path only: what Emby
-                // stored may differ from a fresh serialization in details.
-                if (item is Video && ChannelItemIds.TryGetTarget(item.ExternalId, out var target) && target.MediaType == RequestService.Movie)
+                // stored may differ from a fresh serialization in details. Top list placeholders have a file.
+                if (item is Video && !ChannelItemIds.IsTopList(item.ExternalId) && ChannelItemIds.TryGetTarget(item.ExternalId, out var target) && target.MediaType == RequestService.Movie)
                 {
                     var sources = PlaceholderVideos.CreateSources(dataPath, item.ExternalId, item.GetProviderId(ChannelItemIds.StatusProviderKey));
                     if (PlaceholderVideos.StoredPath(json, item.GetProviderId(PlaceholderVideos.MediaSourcesProviderKey)) != sources[0].Path)
@@ -311,10 +318,12 @@ namespace OmbiRequests.Channel
 
                 // A query on an indexed key: Emby has no index on ExternalId, a query by it reads the whole
                 // item table.
-                var titleKey = ChannelItemIds.Title(e.MediaType, e.TmdbId);
-                var changed = libraryManager.GetItemList(new InternalItemsQuery { PresentationUniqueKey = titleKey, IncludeItemTypes = new[] { "Movie", "Series" } })
-                    .Where(i => i.ExternalId != null && ChannelItemIds.PresentationKey(i.ExternalId) == titleKey)
-                    .Sum(i => SetStatus(i, status, onlyIfNone));
+                var titleKeys = new[] { ChannelItemIds.Title(e.MediaType, e.TmdbId) }
+                    .Concat(HomeTopLists.Current?.KeysOf(e.MediaType, e.TmdbId) ?? Enumerable.Empty<string>());
+                var changed = titleKeys.Sum(key => libraryManager.GetItemList(new InternalItemsQuery { PresentationUniqueKey = key, IncludeItemTypes = new[] { "Movie", "Series" } })
+                    .Where(i => i.ExternalId != null && ChannelItemIds.PresentationKey(i.ExternalId) == key)
+                    .Sum(i => SetStatus(i, status, onlyIfNone)));
+                HomeTopLists.Current?.RequestChanged();
 
                 logger.Debug("New state {0} of {1} {2} set on {3} channel items", status, e.MediaType, e.TmdbId, changed);
             }

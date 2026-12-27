@@ -71,6 +71,9 @@ namespace OmbiRequests.Configuration
         /// <summary>Titles that are not in the library in the rows of the plugin Home Screen Companion, see <see cref="Channel.HomeScreenTags"/>.</summary>
         public bool ShowInHomeScreenCompanion { get; set; }
 
+        /// <summary>The same in its top lists, see <see cref="Channel.HomeTopLists"/>.</summary>
+        public bool ShowInTopLists { get; set; }
+
         /// <summary>At most so many of them per tag (home row); 0 = all of the list.</summary>
         public int HomeScreenCompanionTitles { get; set; } = 10;
 
@@ -98,6 +101,11 @@ namespace OmbiRequests.Configuration
 
         /// <summary>Ombi's seasonal list (e.g. Christmas); empty outside such seasons, then the folder is hidden.</summary>
         public bool ChannelSeasonalMovies { get; set; } = true;
+
+        /// <summary>Missing titles of Home Screen Companion's lists; empty without that plugin, then the folder is hidden.</summary>
+        public bool ChannelListsMovies { get; set; } = true;
+
+        public bool ChannelListsTv { get; set; } = true;
 
         public bool ChannelAnticipatedTv { get; set; } = true;
 
@@ -162,6 +170,11 @@ namespace OmbiRequests.Configuration
                 yield return "movie:seasonal";
             }
 
+            if (ChannelListsMovies)
+            {
+                yield return "movie:lists";
+            }
+
             if (ChannelAllMovies)
             {
                 yield return "movie:all";
@@ -186,6 +199,11 @@ namespace OmbiRequests.Configuration
             if (ChannelTopRatedTv)
             {
                 yield return "tv:mostwatched";
+            }
+
+            if (ChannelListsTv)
+            {
+                yield return "tv:lists";
             }
 
             if (ChannelAllTv)

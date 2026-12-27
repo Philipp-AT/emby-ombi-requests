@@ -42,6 +42,8 @@
             UpcomingMovies: 'Upcoming movies',
             TrendingSeries: 'Trending series',
             PopularSeries: 'Popular series',
+            ListsMovies: 'Movies from your lists',
+            ListsSeries: 'Series from your lists',
             NoResults: 'Nothing found.',
             NoRequests: 'You have not requested anything yet.',
             Loading: 'Loading…',
@@ -138,6 +140,8 @@
             UpcomingMovies: 'Demnächst',
             TrendingSeries: 'Angesagte Serien',
             PopularSeries: 'Beliebte Serien',
+            ListsMovies: 'Filme aus deinen Listen',
+            ListsSeries: 'Serien aus deinen Listen',
             NoResults: 'Nichts gefunden.',
             NoRequests: 'Du hast noch nichts angefragt.',
             Loading: 'Wird geladen…',
@@ -240,7 +244,10 @@
         { category: 'tv:trending', title: 'TrendingSeries' },
         { category: 'movie:nowplaying', title: 'NowPlaying' },
         { category: 'movie:upcoming', title: 'UpcomingMovies' },
-        { category: 'tv:popular', title: 'PopularSeries' }
+        { category: 'tv:popular', title: 'PopularSeries' },
+        // Missing titles of the plugin Home Screen Companion; hidden while there are none.
+        { category: 'movie:lists', title: 'ListsMovies', optional: true },
+        { category: 'tv:lists', title: 'ListsSeries', optional: true }
     ];
 
     var state = {
@@ -1104,8 +1111,14 @@
         function loadSection(row) {
             row.innerHTML = '<div class="ombi-loading">' + esc(t('Loading')) + '</div>';
             api('Discover', { Category: row.getAttribute('data-category'), Count: 20 }).then(function (items) {
+                if (row.hasAttribute('data-optional')) {
+                    row.parentNode.classList.toggle('ombi-hidden', !items.length);
+                }
                 renderCards(row, items, 'row');
             }, function (err) {
+                if (row.hasAttribute('data-optional')) {
+                    return; // Stays hidden: most servers do not have these lists.
+                }
                 showError(row, t('Error', err.message), function () {
                     loadSection(row);
                 });
@@ -1115,9 +1128,9 @@
         function showDiscover() {
             setTab('discover');
             content.innerHTML = DISCOVER_SECTIONS.map(function (section) {
-                return '<div class="ombi-section">' +
+                return '<div class="ombi-section' + (section.optional ? ' ombi-hidden' : '') + '">' +
                     '<h2 class="sectionTitle ombi-section-title">' + esc(t(section.title)) + '</h2>' +
-                    '<div class="ombi-cards ombi-cards-row" data-category="' + esc(section.category) + '"></div>' +
+                    '<div class="ombi-cards ombi-cards-row" data-category="' + esc(section.category) + '"' + (section.optional ? ' data-optional' : '') + '></div>' +
                     '</div>';
             }).join('');
 
@@ -1828,8 +1841,12 @@
         }
         if (channelViews.hasOwnProperty(id)) {
             view.classList.toggle('ombi-channel-view', channelViews[id]);
-            if (!channelViews[id] && pageEnabled()) {
-                addLibraryButtons(view, viewItems[id]);
+            if (pageEnabled()) {
+                if (channelViews[id]) {
+                    addRequestButton(view, viewItems[id]);
+                } else {
+                    addLibraryButtons(view, viewItems[id]);
+                }
             }
             return;
         }
@@ -1844,6 +1861,20 @@
     }
 
     // ---------- titles in the library: missing episodes, problems ----------
+
+    /** "Request" on a missing title in a top list of Home Screen Companion; the plugin notes there which title it is. */
+    function addRequestButton(view, item) {
+        var ids = (item && item.ProviderIds) || {};
+        var key = Object.keys(ids).filter(function (k) { return k.toLowerCase() === 'ombititle'; })[0];
+        var match = /^(movie|tv):(\d+)$/.exec(key ? ids[key] : '');
+        var container = view.querySelector('.mainDetailButtons');
+        if (!match || !container || !state.status.CanRequest || container.querySelector('.ombi-library-button')) {
+            return;
+        }
+        container.appendChild(libraryButton('playlist_add', t('Request'), function () {
+            showDetails({ MediaType: match[1], TmdbId: parseInt(match[2], 10) });
+        }));
+    }
 
     var LIBRARY_TYPES = ['Movie', 'Series', 'Season', 'Episode'];
 

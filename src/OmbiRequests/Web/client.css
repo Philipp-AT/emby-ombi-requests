@@ -1002,3 +1002,7 @@ div.ombi-img-missing .md-icon {
     justify-content: flex-end;
     padding-top: .3em;
 }
+
+.ombi-hidden {
+    display: none;
+}

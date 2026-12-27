@@ -149,8 +149,8 @@ namespace OmbiRequests.Api
     {
         private static readonly HashSet<string> DiscoverCategories = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "movie:popular", "movie:upcoming", "movie:nowplaying", "movie:toprated", "movie:seasonal",
-            "tv:popular", "tv:trending", "tv:anticipated", "tv:mostwatched"
+            "movie:popular", "movie:upcoming", "movie:nowplaying", "movie:toprated", "movie:seasonal", "movie:lists",
+            "tv:popular", "tv:trending", "tv:anticipated", "tv:mostwatched", "tv:lists"
         };
 
         private readonly IAuthorizationContext authContext;

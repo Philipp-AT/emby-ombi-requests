@@ -62,6 +62,8 @@ window.ApiClient = {
       return ok(JSON.parse(JSON.stringify(list)));
     }
     if (url.indexOf('OmbiRequests/Discover') === 0) {
+      // Lists of Home Screen Companion: only movies are missing.
+      if (url.indexOf('lists') > 0) return ok(url.indexOf('movie') > 0 ? [{ MediaType: 'movie', TmdbId: 603, Title: 'Matrix', Status: 'None' }] : []);
       return failDiscover ? Promise.reject(new Error('down')) : ok([{ MediaType: 'tv', TmdbId: 1399, Title: 'GoT', Status: 'None' }]);
     }
     if (url.indexOf('OmbiRequests/LibraryItem') === 0) {
@@ -82,7 +84,8 @@ window.ApiClient = {
   },
   getItem: function (u, id) {
     var items = {
-      'lib-series': { Id: 'lib-series', Type: 'Series', Name: 'GoT', ProviderIds: { Tmdb: '1399' } }
+      'lib-series': { Id: 'lib-series', Type: 'Series', Name: 'GoT', ProviderIds: { Tmdb: '1399' } },
+      'top-movie': { Id: 'top-movie', Type: 'Movie', Name: 'Matrix', ProviderIds: { OmbiStatus: 'None', OmbiTitle: 'movie:603' } }
     };
     return items[id] ? Promise.resolve(JSON.parse(JSON.stringify(items[id]))) : Promise.reject(new Error('404'));
   }
@@ -229,6 +232,13 @@ var steps = [
       'POST Admin/Delete {"MediaType":"movie","RequestId":33,"TmdbId":3} / Dune (2021)|Show (2020) / Anfragen: 2');
     q('.drawer-home').click();
     expect('navigation closes the page', !q('.ombi-page'), true);
+    showView('#!/item?id=top-movie&serverId=s1');
+  },
+  function () { },
+  function () {
+    expect('missing title in a top list: request button, marked as own (no play button)',
+      Array.prototype.map.call(document.querySelectorAll('#v .ombi-library-button'), function (b) { return b.title; }).join('|') + ' ' + q('#v').classList.contains('ombi-channel-view'),
+      'Anfragen true');
     showView('#!/item?id=lib-series&serverId=s1');
   },
   function () { },
@@ -279,7 +289,10 @@ var steps = [
     q('.ombi-drawer-entry').click();
   },
   function () {
-    expect('failed lists offer to try again', qa('.ombi-retry') > 0 && qa('.ombi-retry') === qa('[data-category]'), true);
+    expect('failed lists offer to try again', qa('.ombi-retry') > 0 && qa('.ombi-retry') === qa('[data-category]:not([data-optional])'), true);
+    expect('lists of Home Screen Companion: shown only with titles', ['movie:lists', 'tv:lists'].map(function (c) {
+      return getComputedStyle(q('[data-category="' + c + '"]').parentNode).display !== 'none';
+    }).join(), 'true,false');
     failDiscover = false;
     q('.ombi-retry').click();
   },

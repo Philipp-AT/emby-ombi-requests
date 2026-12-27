@@ -215,6 +215,10 @@ namespace OmbiRequests.Tests
         /// <summary>The requests channel's entity, if the test registers it; its items are those of <see cref="ByExternalId"/>.</summary>
         public static BaseItem ChannelEntity { get; set; }
 
+        /// <summary>Emby's libraries, and items found by their path.</summary>
+        public static readonly List<VirtualFolderInfo> Libraries = new List<VirtualFolderInfo>();
+        public static readonly Dictionary<string, BaseItem> ByPath = new Dictionary<string, BaseItem>();
+
         /// <summary>Number of item queries.</summary>
         public static int Queries { get; set; }
 
@@ -231,6 +235,31 @@ namespace OmbiRequests.Tests
                 var deleted = (BaseItem)args[0];
                 Deleted.Add(deleted.InternalId);
                 ByExternalId.Remove(deleted);
+                ByPath.Remove(deleted.Path ?? string.Empty);
+                return null;
+            }
+
+            if (method.Name == "GetVirtualFolders")
+            {
+                return Libraries.ToList();
+            }
+
+            if (method.Name == "FindByPath")
+            {
+                return ByPath.TryGetValue((string)args[0], out var found) ? found : null;
+            }
+
+            if (method.Name == "AddMediaPaths")
+            {
+                var target = Libraries.First(l => l.ItemId == ((BaseItem)args[0]).InternalId.ToString());
+                target.Locations = target.Locations.Concat(((MediaPathInfo[])args[1]).Select(p => p.Path)).ToArray();
+                return null;
+            }
+
+            if (method.Name == "RemoveMediaPath")
+            {
+                var target = Libraries.First(l => l.ItemId == args[0].ToString());
+                target.Locations = target.Locations.Where(l => l != (string)args[1]).ToArray();
                 return null;
             }
 
@@ -418,6 +447,28 @@ namespace OmbiRequests.Tests
 
             throw new NotSupportedException(method.Name);
         }
+    }
+
+    /// <summary>Counts the library refreshes the plugin asks for.</summary>
+    public class ProviderManagerProxy : DispatchProxy
+    {
+        public static readonly List<long> Refreshed = new List<long>();
+
+        protected override object Invoke(MethodInfo method, object[] args)
+        {
+            if (method.Name == "QueueRefresh")
+            {
+                Refreshed.Add((long)args[0]);
+            }
+
+            return Fake.Empty(method.ReturnType);
+        }
+    }
+
+    public class LocalizationProxy : DispatchProxy
+    {
+        protected override object Invoke(MethodInfo method, object[] args) =>
+            method.ReturnType == typeof(string) ? args.OfType<string>().FirstOrDefault() : Fake.Empty(method.ReturnType);
     }
 
     public class NullProxy : DispatchProxy

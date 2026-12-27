@@ -1130,6 +1130,160 @@ foreach (var pair in listsBefore)
 (config.ChannelAllMovies, config.ChannelAllTv) = catalogFolders;
 
 // ---------------------------------------------------------------------------------------------
+Section("Home Screen Companion: missing titles and top lists");
+BaseItem.LocalizationManager = Fake.Create<MediaBrowser.Model.Globalization.ILocalizationManager, LocalizationProxy>();
+BaseItem.ConfigurationManager = Fake.Create<IServerConfigurationManager, ServerConfigProxy>();
+var hscFolder = Path.Combine(dataDir, "hsc");
+Directory.CreateDirectory(Path.Combine(hscFolder, "missing_titles"));
+var sourcesFile = Path.Combine(hscFolder, "missing_titles", "sources.json");
+var hscSettings = new HscConfiguration
+{
+    ShowMissingTitles = false,
+    Tags = new List<HscTag>
+    {
+        new HscTag { Active = true, Tag = "Top", Url = " https://list/1 ", SourceType = "External" },
+        new HscTag { Active = false, Tag = "Off", Url = "https://list/off", SourceType = "External" }
+    },
+    TopLists = new List<HscTopListSettings>
+    {
+        new HscTopListSettings { TagName = "Top", ContentType = "Movies" }
+    }
+};
+void WriteSources(params HscStoredTitle[] items)
+{
+    File.WriteAllText(sourcesFile, json.SerializeToString(new HscSourcesFile
+    {
+        Sources = new List<HscStoredSource>
+        {
+            new HscStoredSource { Key = "url|https://list/1", Items = items.ToList() },
+            new HscStoredSource { Key = "url|https://list/off", Items = new List<HscStoredTitle> { new HscStoredTitle { Name = "Off", Tmdb = "820099", Type = "movie" } } }
+        }
+    }));
+}
+
+HscStoredTitle Listed(string type, int id) => new HscStoredTitle { Name = "T" + id, Tmdb = id.ToString(), Type = type, Imdb = "tt" + id };
+var homeLists = plugin.HomeLists;
+homeLists.Source = () => new HscSource { DataFolder = hscFolder, Configuration = hscSettings };
+config.HomeScreenCompanionTitles = 2;
+ombiServer.ShowImdbId = null;
+WriteSources(Listed("movie", 100005), Listed("movie", 820001), Listed("show", 600200), Listed("movie", 820002), Listed("movie", 820003));
+string Titles(IEnumerable<MediaItemDto> items) => string.Join(",", items.Select(i => i.TmdbId));
+async Task<string> Missing(string type) => Titles(await service.DiscoverAsync(null, null, type + ":lists", 50, CancellationToken.None));
+
+await homeLists.UpdateAsync(CancellationToken.None);
+Check("\"Show missing titles\" is off: no titles", await Missing("movie") + "|" + homeLists.IsMissingTitlesOn, "|False");
+hscSettings.ShowMissingTitles = true;
+Check("the missing titles are found", await homeLists.UpdateAsync(CancellationToken.None), true);
+Check("movies in the order of the list, without the one in the library and inactive lists", await Missing("movie"), "820001,820002,820003");
+Check("series separately", await Missing("tv"), "600200");
+ombiServer.Calls.Clear();
+Check("nothing new: Ombi not asked", await homeLists.UpdateAsync(CancellationToken.None) + " " + ombiServer.Calls.Count, "False 0");
+File.WriteAllText(sourcesFile, "{ damaged");
+var damagedSources = false;
+try
+{
+    await homeLists.UpdateAsync(CancellationToken.None);
+}
+catch (System.Text.Json.JsonException)
+{
+    damagedSources = true;
+}
+
+Check("a damaged file changes nothing", damagedSources + " " + await Missing("movie"), "True 820001,820002,820003");
+WriteSources(Listed("movie", 100005), Listed("movie", 820001), Listed("show", 600200), Listed("movie", 820002), Listed("movie", 820003));
+
+// HSC's library of the top list; Emby adds the items itself, here the test does.
+LibraryProxy.Libraries.Clear();
+var hscCopies = Path.Combine(hscFolder, "toplists", "Top");
+var topLibrary = new VirtualFolderInfo { Name = "Top", ItemId = "9001", Locations = new[] { hscCopies } };
+LibraryProxy.Libraries.Add(topLibrary);
+LibraryProxy.ById[9001] = new CollectionFolder { InternalId = 9001 };
+var topLists = new HomeTopLists(library, Fake.Create<IProviderManager, ProviderManagerProxy>(), Fake.Create<MediaBrowser.Model.IO.IFileSystem, NullProxy>(), appHostProxy, paths, logManager);
+typeof(HomeTopLists).GetProperty("Current").SetValue(null, topLists);
+var topFolder = Path.Combine(dataDir, "ombirequests-toplists", "Top");
+string StrmOf(int id) => Path.Combine(topFolder, HomeTopLists.BaseName(id) + ".strm");
+Task<bool> SyncTop() => topLists.SyncAsync(TimeSpan.Zero, CancellationToken.None);
+
+config.ShowInTopLists = false;
+await SyncTop();
+Check("switched off: no folder", Directory.Exists(topFolder) + " " + topLibrary.Locations.Length, "False 1");
+config.ShowInTopLists = true;
+Check("new files: Emby has to read them", await SyncTop(), false);
+Check("the limit counts per top list, series are left out", string.Join(",", new[] { 820001, 820002, 820003, 600200 }.Select(i => File.Exists(StrmOf(i)))), "True,True,False,False");
+Check("the folder is added to HSC's library, which is refreshed once",
+    string.Join("|", topLibrary.Locations.Select(l => l == topFolder)) + " " + string.Join(",", ProviderManagerProxy.Refreshed), "False|True 9001");
+Check("the file plays the video of the state", File.ReadAllText(StrmOf(820001)), PlaceholderVideos.GetPath(dataDir, "None"));
+Check("no ids in the nfo file", System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(Path.ChangeExtension(StrmOf(820001), ".nfo")), "imdb|tmdb|tvdb|uniqueid"), false);
+await SyncTop();
+Check("not asked again right away", ProviderManagerProxy.Refreshed.Count, 1);
+
+var topItems = new List<BaseItem>();
+foreach (var id in new[] { 820001, 820002 })
+{
+    var item = new MediaBrowser.Controller.Entities.Movies.Movie { Path = StrmOf(id), InternalId = id, SortName = "t" };
+    item.MarkTaggedItemsLoaded();
+    LibraryProxy.ByPath[item.Path] = LibraryProxy.ById[id] = item;
+    topItems.Add(item);
+}
+
+Check("complete once Emby has the items", await SyncTop(), true);
+var topUpdater = new ChannelItemUpdater(library, paths, json, logManager);
+topItems.ForEach(i => topUpdater.OnItemChanged(null, new ItemChangeEventArgs(library) { Item = i }));
+var first = topItems[0];
+Check("the item is a placeholder like in the channel",
+    first.ExternalId + " " + first.GetProviderId("OmbiStatus") + " " + first.SortName + " " + TagsOf(first), "ombirequests|movie|820001|top:Top None zzz0001 request-placeholder");
+Check("own key, so Emby does not take it for a version of the channel's title", first.PresentationUniqueKey, "ombirequests|movie|820001|top:Top");
+Check("poster, background and landscape picture",
+    string.Join(",", new[] { ImageType.Primary, ImageType.Backdrop, ImageType.Thumb }.Select(t => first.GetImageInfo(t, 0) != null)), "True,True,True");
+Check("no real ids", new[] { "Imdb", "Tmdb", "Tvdb" }.All(k => first.GetProviderId(k) == null), true);
+Check("no media source of the channel", first.GetProviderId(PlaceholderVideos.MediaSourcesProviderKey), null);
+var topBanner = new StatusBannerEnhancer();
+Check("banner on both pictures, not on the background",
+    string.Join(",", new[] { ImageType.Primary, ImageType.Thumb, ImageType.Backdrop }.Select(t => topBanner.Supports(first, t))), "True,True,False");
+Check("the heart requests the title", ChannelItemIds.TryGetTarget(first.ExternalId, out var topTarget) + " " + topTarget.MediaType + " " + topTarget.TmdbId, "True movie 820001");
+LibraryProxy.Updates.Clear();
+await SyncTop();
+Check("nothing new: nothing written", LibraryProxy.Updates.Count, 0);
+
+LibraryProxy.ByExternalId.AddRange(topItems);
+topUpdater.ApplyRequestChange(new RequestChangedEventArgs("movie", 820001, new MediaItemDto { Status = "Requested" }));
+Check("after a request the banner changes right away", first.GetProviderId("OmbiStatus") + " " + topItems[1].GetProviderId("OmbiStatus"), "Requested None");
+typeof(HomeLists).GetMethod("OnRequestChanged", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+    .Invoke(homeLists, new object[] { null, new RequestChangedEventArgs("movie", 820001, new MediaItemDto { Status = "Requested" }) });
+await SyncTop();
+Check("the state stays, the video follows", first.GetProviderId("OmbiStatus") + " " + File.ReadAllText(StrmOf(820001)), "Requested " + PlaceholderVideos.GetPath(dataDir, "Requested"));
+
+typeof(HomeLists).GetMethod("OnRequestChanged", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+    .Invoke(homeLists, new object[] { null, new RequestChangedEventArgs("movie", 820001, new MediaItemDto { Status = "Available" }) });
+LibraryProxy.Deleted.Clear();
+Check("available: the next title moves up", await SyncTop() + " " + File.Exists(StrmOf(820001)) + " " + File.Exists(StrmOf(820003)), "False False True");
+Check("available: the placeholder is gone", string.Join(",", LibraryProxy.Deleted), "820001");
+
+// A series list: Emby needs a season folder, which it must ignore.
+hscSettings.TopLists[0].ContentType = "Shows";
+await SyncTop();
+var seriesFolder = Path.Combine(topFolder, HomeTopLists.BaseName(600200));
+Check("series list: a folder with an ignored season, no movies",
+    Directory.Exists(Path.Combine(seriesFolder, "Season 01")) + " " + File.ReadAllText(Path.Combine(seriesFolder, ".embyignore")).Trim() + " " + Directory.GetFiles(topFolder).Length, "True Season 01 0");
+
+Directory.CreateDirectory(hscCopies);
+File.WriteAllText(Path.Combine(hscCopies, "01.strm"), "x");
+config.ShowInTopLists = false;
+await SyncTop();
+Check("switched off: our folder is gone, HSC's stays",
+    string.Join(",", topLibrary.Locations.Select(l => l == hscCopies)) + " " + Directory.Exists(topFolder) + " " + File.Exists(Path.Combine(hscCopies, "01.strm")), "True False True");
+
+// Without a TMDb id: searched by name, only the same IMDb id counts.
+ombiServer.ShowImdbId = "tt0500045";
+WriteSources(new HscStoredTitle { Name = "Show 500045", Imdb = "tt0500045", Type = "show" }, new HscStoredTitle { Name = "Show 7", Imdb = "tt7", Type = "show" });
+await homeLists.UpdateAsync(CancellationToken.None);
+Check("a title with only an IMDb id is found by name and id, another one is not", (await Missing("tv")).Split(',').Length + " " + homeLists.Waiting, "1 0");
+homeLists.Source = () => null;
+await homeLists.UpdateAsync(CancellationToken.None);
+Check("HSC removed: the lists are empty", await Missing("movie") + await Missing("tv"), string.Empty);
+typeof(HomeTopLists).GetProperty("Current").SetValue(null, null);
+
+// ---------------------------------------------------------------------------------------------
 Directory.Delete(dataDir, true);
 Console.WriteLine();
 Console.WriteLine(fails == 0 ? "ALL PASSED" : fails + " FAILED");

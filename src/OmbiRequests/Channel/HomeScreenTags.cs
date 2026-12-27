@@ -37,7 +37,7 @@ namespace OmbiRequests.Channel
         private const string StateFileName = "ombirequests-home-tags.json";
         private const string CacheFileName = "homescreencompanion_cache.json";
         private const string ImdbPrefix = "imdb_";
-        private static readonly Guid HscId = new Guid("7c10708f-43e4-4d69-923c-77d01802315b");
+        internal static readonly Guid HscId = new Guid("7c10708f-43e4-4d69-923c-77d01802315b");
 
         private static readonly TimeSpan StartDelay = TimeSpan.FromMinutes(4);
         private static readonly TimeSpan CheckInterval = TimeSpan.FromMinutes(10);
@@ -192,7 +192,7 @@ namespace OmbiRequests.Channel
             var next = CheckInterval;
             try
             {
-                if (IsHscRunning())
+                if (IsHscRunning(appHost))
                 {
                     next = BusyDelay;
                 }
@@ -467,9 +467,10 @@ namespace OmbiRequests.Channel
             return string.IsNullOrEmpty(folder) ? null : Path.Combine(folder, CacheFileName);
         }
 
-        private bool IsHscRunning()
+        /// <summary>A task of HSC runs.</summary>
+        internal static bool IsHscRunning(IServerApplicationHost appHost)
         {
-            var assembly = FindHsc()?.GetType().Assembly;
+            var assembly = appHost.Plugins?.FirstOrDefault(p => p.Id == HscId)?.GetType().Assembly;
             return assembly != null && Plugin.Instance?.TaskManager?.ScheduledTasks?
                 .Any(t => t.State != TaskState.Idle && t.ScheduledTask.GetType().Assembly == assembly) == true;
         }

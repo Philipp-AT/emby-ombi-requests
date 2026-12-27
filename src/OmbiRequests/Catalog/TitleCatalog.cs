@@ -331,6 +331,21 @@ namespace OmbiRequests.Catalog
                 return entries;
             }
 
+            await UpdateStatesAsync(entries, cancellationToken).ConfigureAwait(false);
+            return entries;
+        }
+
+        /// <summary>
+        /// Sets the current request states: a few calls for all titles together. Without an answer the last
+        /// known states stay.
+        /// </summary>
+        internal async Task UpdateStatesAsync(ICollection<CatalogEntry> entries, CancellationToken cancellationToken)
+        {
+            if (entries.Count == 0)
+            {
+                return;
+            }
+
             // Without user these lists contain the requests of all users.
             var movieRequests = await TryLoadRequestsAsync(ombi.GetMovieRequestsAsync(null, MaxRequests, cancellationToken), "movie").ConfigureAwait(false);
             var tvRequests = await TryLoadRequestsAsync(ombi.GetTvRequestsAsync(null, MaxRequests, cancellationToken), "tv").ConfigureAwait(false);
@@ -338,7 +353,7 @@ namespace OmbiRequests.Catalog
             var seriesIds = service.LibraryIndex.Ids(RequestService.Tv);
             if (movieIds == null || seriesIds == null)
             {
-                return entries;
+                return;
             }
 
             var movieStates = movieRequests?
@@ -383,8 +398,6 @@ namespace OmbiRequests.Catalog
                     entry.Status = status;
                 }
             }
-
-            return entries;
         }
 
         /// <summary>Remembers which states and pictures Emby got (see <see cref="CatalogEntry.ListedStatus"/>).</summary>

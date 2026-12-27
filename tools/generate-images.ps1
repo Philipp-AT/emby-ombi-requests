@@ -191,7 +191,7 @@ foreach ($channel in $channels) {
 
 # Pictures of the channel folders, 2:3 like the posters next to them. Without them Emby shows the
 # poster of a movie or series from inside the folder. Icons: local_fire_department, theaters, event,
-# star, celebration, movie, trending_up, schedule, tv.
+# star, celebration, list, movie, trending_up, schedule, tv.
 $fw = 400
 $fh = 600
 $folders = @(
@@ -200,11 +200,13 @@ $folders = @(
     @{ Key = 'upcoming-movies'; Accent = '#43A047'; Icon = [char]0xE878; de = 'Demnächst erscheinende Filme'; en = 'Upcoming movies' },
     @{ Key = 'toprated-movies'; Accent = '#43A047'; Icon = [char]0xF09A; de = 'Bestbewertete Filme'; en = 'Top rated movies' },
     @{ Key = 'seasonal-movies'; Accent = '#43A047'; Icon = [char]0xEA65; de = 'Saisonale Filme'; en = 'Seasonal movies' },
+    @{ Key = 'lists-movies'; Accent = '#43A047'; Icon = [char]0xE896; de = 'Filme aus deinen Listen'; en = 'Movies from your lists' },
     @{ Key = 'all-movies'; Accent = '#43A047'; Icon = [char]0xE404; de = 'Alle Filme'; en = 'All movies' },
     @{ Key = 'trending-tv'; Accent = '#1E88E5'; Icon = [char]0xE8E5; de = 'Angesagte Serien'; en = 'Trending series' },
     @{ Key = 'popular-tv'; Accent = '#1E88E5'; Icon = [char]0xEF55; de = 'Beliebte Serien'; en = 'Popular series' },
     @{ Key = 'anticipated-tv'; Accent = '#1E88E5'; Icon = [char]0xEFD6; de = 'Erwartete Serien'; en = 'Anticipated series' },
     @{ Key = 'toprated-tv'; Accent = '#1E88E5'; Icon = [char]0xF09A; de = 'Bestbewertete Serien'; en = 'Top rated series' },
+    @{ Key = 'lists-tv'; Accent = '#1E88E5'; Icon = [char]0xE896; de = 'Serien aus deinen Listen'; en = 'Series from your lists' },
     @{ Key = 'all-tv'; Accent = '#1E88E5'; Icon = [char]0xE63B; de = 'Alle Serien'; en = 'All series' }
 )
 

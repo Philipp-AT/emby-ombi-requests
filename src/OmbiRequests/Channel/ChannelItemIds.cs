@@ -40,10 +40,14 @@ namespace OmbiRequests.Channel
         /// </summary>
         public const string PlaceholderTag = "request-placeholder";
 
+        /// <summary>Provider id key with "movie:603" for the web app's request button, on top list placeholders.</summary>
+        public const string TitleProviderKey = "OmbiTitle";
+
         private const string Prefix = "ombirequests|";
+        private const string TopPrefix = "top:";
 
         /// <summary>The lists a series can be in, see <see cref="Series"/>.</summary>
-        public static readonly string[] TvCategories = { "tv:trending", "tv:popular", "tv:anticipated", "tv:mostwatched", "tv:all" };
+        public static readonly string[] TvCategories = { "tv:trending", "tv:popular", "tv:anticipated", "tv:mostwatched", "tv:lists", "tv:all" };
 
         public static bool IsOwn(string id) => id.StartsWith(Prefix, System.StringComparison.Ordinal);
 
@@ -58,6 +62,18 @@ namespace OmbiRequests.Channel
         /// </summary>
         public static string Series(int tmdbId, string category) => Title(RequestService.Tv, tmdbId) + "|" + category;
 
+        /// <summary>
+        /// A placeholder in a top list of Home Screen Companion (a library item, see <see cref="HomeTopLists"/>):
+        /// "ombirequests|movie|603|top:Trending".
+        /// </summary>
+        public static string TopList(string mediaType, int tmdbId, string folderName) => Title(mediaType, tmdbId) + "|" + TopPrefix + folderName;
+
+        public static bool IsTopList(string id)
+        {
+            var parts = Parts(id);
+            return parts != null && parts.Length >= 3 && parts[2].StartsWith(TopPrefix, System.StringComparison.Ordinal);
+        }
+
         /// <summary>All ids the channel can have for a movie or series (one per list for series).</summary>
         public static IEnumerable<string> TitleIds(string mediaType, int tmdbId)
         {
@@ -68,11 +84,13 @@ namespace OmbiRequests.Channel
 
         /// <summary>
         /// The PresentationUniqueKey shared by all channel items of a movie or series (so the search shows
-        /// it once), null for list folders. See <see cref="ChannelItemUpdater"/>.
+        /// it once), null for list folders. See <see cref="ChannelItemUpdater"/>. Placeholders in top lists
+        /// are movies in a library: with a shared key Emby would show them as versions of one movie, so
+        /// each has its own.
         /// </summary>
         public static string PresentationKey(string id)
         {
-            return TryGetTarget(id, out var target) ? Title(target.MediaType, target.TmdbId) : null;
+            return !TryGetTarget(id, out var target) ? null : IsTopList(id) ? id : Title(target.MediaType, target.TmdbId);
         }
 
         public static bool TryGetList(string id, out string category)

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
@@ -50,6 +51,11 @@ namespace OmbiRequests
                 new RequestInterest(applicationPaths.DataPath, jsonSerializer, Logger), userManager);
             taskManager = new Lazy<ITaskManager>(() => appHost.Resolve<ITaskManager>());
             Catalog = new TitleCatalog(applicationPaths.DataPath, jsonSerializer, OmbiClient, RequestService, () => Configuration, Logger);
+            HomeLists = new HomeLists(applicationPaths.DataPath, jsonSerializer, RequestService, Catalog, () => Configuration, Logger)
+            {
+                Source = () => FindHomeScreenCompanion(appHost)
+            };
+            RequestService.HomeLists = HomeLists;
             channelManager = new Lazy<IChannelManager>(() => appHost.Resolve<IChannelManager>());
 
             WebAppInjector = new WebAppInjector(serverConfig, appHost, Logger);
@@ -85,7 +91,20 @@ namespace OmbiRequests
         /// <summary>Titles of the channel folders "All movies" and "All series".</summary>
         public TitleCatalog Catalog { get; }
 
+        /// <summary>Missing titles of the lists of the plugin Home Screen Companion.</summary>
+        public HomeLists HomeLists { get; }
+
         public WebAppInjector WebAppInjector { get; }
+
+        private static HscSource FindHomeScreenCompanion(IServerApplicationHost appHost)
+        {
+            var hsc = appHost.Plugins?.FirstOrDefault(p => p.Id == Channel.HomeScreenTags.HscId);
+            return hsc == null ? null : new HscSource
+            {
+                DataFolder = hsc.DataFolderPath,
+                Configuration = hsc.GetType().GetProperty("Configuration")?.GetValue(hsc)
+            };
+        }
 
         public ImageFormat ThumbImageFormat => ImageFormat.Png;
 
@@ -101,6 +120,7 @@ namespace OmbiRequests
         {
             // Give Emby its original web app back before the plugin is gone.
             WebAppInjector.Remove();
+            Channel.HomeTopLists.Current?.RemoveAll();
             base.OnUninstalling();
         }
     }

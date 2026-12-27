@@ -31,6 +31,12 @@ namespace OmbiRequests.Channel
                 case "movie:upcoming":
                     key = "upcoming-movies";
                     break;
+                case "movie:lists":
+                    key = "lists-movies";
+                    break;
+                case "tv:lists":
+                    key = "lists-tv";
+                    break;
                 case "movie:all":
                     key = "all-movies";
                     break;

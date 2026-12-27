@@ -188,6 +188,7 @@ namespace OmbiRequests.Configuration
             LoadUserAccess();
 
             Channel.HomeScreenTags.Current?.SettingsChanged();
+            Channel.HomeTopLists.Current?.SettingsChanged();
 
             // Copies the web app (a few seconds) or restores Emby's original one.
             await Task.Run(() => plugin.WebAppInjector.Apply(plugin.Configuration.InjectIntoWebApp)).ConfigureAwait(false);
@@ -289,6 +290,8 @@ namespace OmbiRequests.Configuration
         {
             UI.HomeScreenStatus.StatusText = Channel.HomeScreenTags.Current?.Describe() ?? "Not started yet.";
             UI.HomeScreenStatus.Status = plugin.Configuration.ShowInHomeScreenCompanion ? ItemStatus.Succeeded : ItemStatus.Unavailable;
+            UI.TopListStatus.StatusText = Channel.HomeTopLists.Current?.Describe() ?? "Not started yet.";
+            UI.TopListStatus.Status = plugin.HomeLists.IsMissingTitlesOn ? ItemStatus.Succeeded : ItemStatus.Unavailable;
 
             string Time(DateTime utc) => utc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
 

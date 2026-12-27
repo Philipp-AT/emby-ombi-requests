@@ -23,7 +23,9 @@ namespace OmbiRequests.Channel
 
         public bool Supports(BaseItem item, ImageType imageType)
         {
-            return imageType == ImageType.Primary && GetBannerResource(item) != null;
+            // Landscape pictures only have the placeholders in top lists.
+            return (imageType == ImageType.Primary || (imageType == ImageType.Thumb && ChannelItemIds.IsTopList(item?.ExternalId)))
+                   && GetBannerResource(item) != null;
         }
 
         public string GetConfigurationCacheKey(BaseItem item, ImageType imageType)

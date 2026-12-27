@@ -389,9 +389,10 @@ namespace OmbiRequests.Channel
                     {
                         // Fetch more than shown: the status filter removes some.
                         items = await service.DiscoverAsync(null, identity, category, FetchCount(listSize), cancellationToken, allowStale: false).ConfigureAwait(false);
-                        if (items.Count == 0 && previous?.Count > 0 && category != SeasonalMovies)
+                        if (items.Count == 0 && previous?.Count > 0 && category != SeasonalMovies && !HomeLists.IsHomeList(category))
                         {
-                            // Only the seasonal list is empty at times; the others are not, whatever Ombi says.
+                            // Only the seasonal list and those of Home Screen Companion are empty at times; the others are
+                            // not, whatever Ombi says.
                             logger.Warn("Ombi delivered no titles for the list {0}, keeping the ones of the last refresh", category);
                             items = previous;
                         }
@@ -407,6 +408,10 @@ namespace OmbiRequests.Channel
                     if (items.Count > 0)
                     {
                         lastLoaded[category] = items;
+                    }
+                    else if (HomeLists.IsHomeList(category))
+                    {
+                        lastLoaded.Remove(category);
                     }
 
                     var shown = items
@@ -1019,7 +1024,7 @@ namespace OmbiRequests.Channel
         }
 
         /// <summary>The web app uses w342 posters; the channel takes w780 so the banner text stays sharp.</summary>
-        private static string LargePoster(string url)
+        internal static string LargePoster(string url)
         {
             return url?.Replace("/t/p/w342/", "/t/p/w780/");
         }
@@ -1028,6 +1033,10 @@ namespace OmbiRequests.Channel
         {
             switch (category)
             {
+                case "movie:lists":
+                    return "FolderListsMovies";
+                case "tv:lists":
+                    return "FolderListsTv";
                 case "movie:popular":
                     return "FolderPopularMovies";
                 case "movie:nowplaying":

@@ -135,20 +135,28 @@ namespace OmbiRequests.Configuration
                      + "the next time they open Emby.")]
         public bool EnableAvailableNotifications { get; set; }
 
-        [DisplayName("Show requestable titles in Home Screen Companion")]
+        [DisplayName("Home Screen Companion: show in tag rows")]
         [Description("For the plugin 'Home Screen Companion': its tag rows with an external list (Trakt, MDBList, ...) also show the titles "
                      + "of the list that are not in Emby yet, as long as they are in this channel. Once a title is in the library, only the real one is shown. "
                      + "The first time, series follow over some hours, because their IMDb ids are looked up in Ombi.")]
         public bool ShowInHomeScreenCompanion { get; set; }
 
+        [DisplayName("Home Screen Companion: show in top lists")]
+        [Description("Adds the missing titles of the list at the end of its top list: movies to movie lists, series to series lists, "
+                     + "with the status banner. Needs 'Show missing titles' in Home Screen Companion (Settings > Features). "
+                     + "In Ombi, only your real libraries may be selected (Settings > Media Server > Emby), not those of the top lists.")]
+        public bool ShowInTopLists { get; set; }
+
         [DisplayName("Requestable titles per row")]
-        [Description("How many titles that are not in Emby yet are added to a row, from the top of the list; 0 = all. "
+        [Description("For tag rows and top lists: how many titles that are not in Emby yet are added, from the top of the list; 0 = all (top lists: at most 100). "
                      + "'Max' in Home Screen Companion only counts titles that are in Emby. For a row of 20 titles, set e.g. Max 10 there and 10 here.")]
         [MinValue(0)]
         [MaxValue(500)]
         public int HomeScreenCompanionTitles { get; set; }
 
         public StatusItem HomeScreenStatus { get; set; } = new StatusItem("Home Screen Companion", string.Empty, ItemStatus.Unavailable);
+
+        public StatusItem TopListStatus { get; set; } = new StatusItem("Home Screen Companion: missing titles", string.Empty, ItemStatus.Unavailable);
 
         [DisplayName("List: popular movies")]
         public bool ChannelPopularMovies { get; set; }
@@ -171,6 +179,14 @@ namespace OmbiRequests.Configuration
         [DisplayName("List: seasonal movies")]
         [Description("Ombi's list for the time of year (e.g. Christmas). Outside such seasons it is empty, then the folder is hidden.")]
         public bool ChannelSeasonalMovies { get; set; }
+
+        [DisplayName("List: movies from Home Screen Companion")]
+        [Description("The titles of your lists in Home Screen Companion that are not in Emby. Needs 'Show missing titles' there "
+                     + "(Settings > Features); without it the folder is hidden.")]
+        public bool ChannelListsMovies { get; set; }
+
+        [DisplayName("List: series from Home Screen Companion")]
+        public bool ChannelListsTv { get; set; }
 
         [DisplayName("List: anticipated series")]
         [Description("New and upcoming series. Some Ombi versions fail on this list; then the folder stays hidden and the diagnostics show the error.")]
@@ -293,6 +309,7 @@ namespace OmbiRequests.Configuration
                 WithdrawApprovedRequests = config.WithdrawApprovedRequests,
                 EnableAvailableNotifications = config.EnableAvailableNotifications,
                 ShowInHomeScreenCompanion = config.ShowInHomeScreenCompanion,
+                ShowInTopLists = config.ShowInTopLists,
                 HomeScreenCompanionTitles = config.HomeScreenCompanionTitles,
                 Language = config.Language,
                 EnableChannel = config.EnableChannel,
@@ -303,6 +320,8 @@ namespace OmbiRequests.Configuration
                 ChannelPopularTv = config.ChannelPopularTv,
                 ChannelTopRatedMovies = config.ChannelTopRatedMovies,
                 ChannelSeasonalMovies = config.ChannelSeasonalMovies,
+                ChannelListsMovies = config.ChannelListsMovies,
+                ChannelListsTv = config.ChannelListsTv,
                 ChannelAnticipatedTv = config.ChannelAnticipatedTv,
                 ChannelTopRatedTv = config.ChannelTopRatedTv,
                 ChannelMovieListSize = config.ChannelMovieListSize,
@@ -341,6 +360,7 @@ namespace OmbiRequests.Configuration
             config.WithdrawApprovedRequests = WithdrawApprovedRequests;
             config.EnableAvailableNotifications = EnableAvailableNotifications;
             config.ShowInHomeScreenCompanion = ShowInHomeScreenCompanion;
+            config.ShowInTopLists = ShowInTopLists;
             config.HomeScreenCompanionTitles = Math.Max(0, Math.Min(500, HomeScreenCompanionTitles));
             config.Language = Language;
             config.EnableChannel = EnableChannel;
@@ -351,6 +371,8 @@ namespace OmbiRequests.Configuration
             config.ChannelPopularTv = ChannelPopularTv;
             config.ChannelTopRatedMovies = ChannelTopRatedMovies;
             config.ChannelSeasonalMovies = ChannelSeasonalMovies;
+            config.ChannelListsMovies = ChannelListsMovies;
+            config.ChannelListsTv = ChannelListsTv;
             config.ChannelAnticipatedTv = ChannelAnticipatedTv;
             config.ChannelTopRatedTv = ChannelTopRatedTv;
             config.ChannelMovieListSize = Math.Max(10, Math.Min(500, ChannelMovieListSize));

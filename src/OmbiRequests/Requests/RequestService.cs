@@ -126,6 +126,9 @@ namespace OmbiRequests.Requests
         /// <summary>Raised after a request was made, withdrawn, approved or denied, with the title's state right after it.</summary>
         public event EventHandler<RequestChangedEventArgs> RequestChanged;
 
+        /// <summary>The missing titles of Home Screen Companion's lists ("movie:lists", "tv:lists").</summary>
+        internal Catalog.HomeLists HomeLists { get; set; }
+
         /// <summary>What is in Emby's libraries; shared with the catalog, so it is read once for both.</summary>
         internal LibraryIndex LibraryIndex => libraryIndex;
 
@@ -619,6 +622,18 @@ namespace OmbiRequests.Requests
 
             var mediaType = parts[0];
             var list = parts[1];
+            if (list == Catalog.HomeLists.ListName)
+            {
+                var home = HomeLists == null ? new List<MediaItemDto>() : await HomeLists.GetAsync(mediaType, !allowStale, cancellationToken).ConfigureAwait(false);
+                home = home.Take(count).ToList();
+                foreach (var item in home.Where(i => user != null))
+                {
+                    item.EmbyItemId = FindLibraryItemId(user, item.MediaType, item.TmdbId, item.ImdbId, item.TvdbId);
+                }
+
+                return home;
+            }
+
             identity = await GetListIdentityAsync(identity, cancellationToken).ConfigureAwait(false);
             var range = await LoadPagedAsync($"the {mediaType} list {list}", 0, count, null,
                 (start, amount) => CachedPageAsync(PageKey(identity, mediaType, list, start, amount), allowStale,
@@ -1248,6 +1263,56 @@ namespace OmbiRequests.Requests
                 return null;
             }
         }
+
+        /// <summary>
+        /// Details of a title of another list, which may only have an IMDb id or a name. Without a TMDb id
+        /// it is searched by its name, and a hit counts only if its IMDb id (or name and year) is the same.
+        /// </summary>
+        /// <param name="mediaType">Null if unknown.</param>
+        /// <param name="tmdbId">0 if unknown.</param>
+        /// <returns>Null if Ombi does not find it.</returns>
+        internal async Task<MediaItemDto> FindTitleAsync(string mediaType, int tmdbId, string imdbId, string name, int? year, CancellationToken cancellationToken)
+        {
+            var identity = await GetContentIdentityAsync(cancellationToken).ConfigureAwait(false);
+            if (mediaType != null && tmdbId > 0)
+            {
+                return await GetDetailsAsync(null, identity, mediaType, tmdbId, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (string.IsNullOrWhiteSpace(name) || !name.Any(char.IsLetterOrDigit))
+            {
+                return null;
+            }
+
+            var hits = await ombi.SearchAsync(identity, name, mediaType != Tv, mediaType != Movie, cancellationToken).ConfigureAwait(false) ?? new List<MultiSearchResult>();
+            foreach (var hit in hits.Where(h => h.mediaType == Movie || h.mediaType == Tv).Take(MaxNameHits))
+            {
+                if (!int.TryParse(hit.id, NumberStyles.None, CultureInfo.InvariantCulture, out var id))
+                {
+                    continue;
+                }
+
+                var details = await GetDetailsAsync(null, identity, hit.mediaType, id, cancellationToken).ConfigureAwait(false);
+                if (details == null)
+                {
+                    continue;
+                }
+
+                var same = !string.IsNullOrEmpty(imdbId) && !string.IsNullOrEmpty(details.ImdbId)
+                    ? string.Equals(details.ImdbId, imdbId, StringComparison.OrdinalIgnoreCase)
+                    : string.Equals(details.Title, name.Trim(), StringComparison.CurrentCultureIgnoreCase)
+                      && year.HasValue && details.Year.HasValue && Math.Abs(year.Value - details.Year.Value) <= 1;
+                if (same)
+                {
+                    return details;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>Hits of a name search whose details are compared; the right one is nearly always on top.</summary>
+        private const int MaxNameHits = 3;
 
         private async Task<MediaItemDto> TryGetDetailsAsync(User user, OmbiIdentity identity, string mediaType, int tmdbId, CancellationToken cancellationToken)
         {

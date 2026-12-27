@@ -2,7 +2,7 @@
 
 Ombi Requests is an Emby Server plugin that lets users request movies and series through [Ombi](https://ombi.io) without leaving Emby. In the Emby web app it adds a "Requests" page to the side menu (discover lists, search, title details, "My requests" and, for Ombi admins, "All requests") and a request section below Emby's search field. In all other Emby apps (TV, mobile, Theater) it adds a "Requests" channel in which a movie or series is requested by marking it as a favorite. Every request is made as the user's own Ombi account, so Ombi's permissions, quotas and auto-approval apply. Users never see the name "Ombi".
 
-Version 0.9.6.
+Version 0.9.7.
 
 ## Contents
 
@@ -252,18 +252,38 @@ Every title in the channel has the tag `request-placeholder` since version 0.9.4
 
 ### Home Screen Companion
 
-The plugin [Home Screen Companion](https://github.com/soderlund91/HomeScreenCompanion) fills home rows from external lists (Trakt, MDBList and others), but only with titles that are in Emby. With **Show requestable titles in Home Screen Companion** its rows also show the titles of the list that are missing, with the status banner, and the heart requests them.
+The plugin [Home Screen Companion](https://github.com/soderlund91/HomeScreenCompanion) fills home rows from external lists (Trakt, MDBList and others), but only with titles that are in Emby. This plugin can show the titles of the lists that are missing, with the status banner, and the heart requests them. Nothing is requested automatically. There are three places, each with its own switch:
+
+| Where | Setting | Needs in Home Screen Companion |
+|---|---|---|
+| Folders "Movies from your lists" and "Series from your lists" in the channel, and the same lists on the requests page | **List: movies / series from Home Screen Companion** | "Show missing titles" (Settings > Features) |
+| Rows that show a tag | **Home Screen Companion: show in tag rows** | a tag on the list ("Apply Tag") |
+| Top lists | **Home Screen Companion: show in top lists** | "Show missing titles" (Settings > Features) |
+
+**Requestable titles per row** applies to tag rows and top lists.
+
+#### Missing titles and top lists
+
+- With "Show missing titles", Home Screen Companion saves all titles of its external and AI lists on every sync (`missing_titles/sources.json`). The plugin reads this file and its settings, leaves out what is in the library, and loads the details from Ombi: 50 titles every 10 minutes, the top of every list first. The folders fill up over time.
+- A title for which the list gives no TMDb id is searched in Ombi by name and only taken if the IMDb id is the same.
+- A top list is a library of its own. The plugin adds a second folder to it (`ombirequests-toplists/` in Emby's data folder) with a small file per missing title; Home Screen Companion's own folder is not touched. Movies go to movie lists, series to series lists, always after the ranked titles.
+- Once a title is in the library, its placeholder disappears, and the next missing one takes its place. Switching the setting off, or removing the list, removes the folder again.
+- On the details page the web app also has a **Request** button.
+- **In Ombi, select only your real libraries** (Settings > Media Server > Emby), not those of the top lists.
+- Before you uninstall the plugin, switch **Home Screen Companion: show in top lists** off.
+
+#### Tag rows
 
 - Home Screen Companion gives every title of a list a tag and saves the tags per IMDb id, also for missing titles (`homescreencompanion_cache.json`). The plugin reads this file and puts the same tags on the channel's title. If a title is in several channel folders, only one of them gets the tags.
 - Once the title is in the library, the channel's title loses the tags, and Home Screen Companion shows the real one.
 - The tags are compared after changes, after each run of Home Screen Companion and at least once an hour. Its full sync takes the tags off the channel titles; they are back a few minutes later.
 - **Requestable titles per row** limits the missing titles per tag. "Max" in Home Screen Companion counts only titles that are in Emby, so the two numbers add up: Max 10 and 10 requestable titles make a row of up to 20.
-- Only titles that are in the channel can be shown. "All movies" and "All series" make the most of them available.
+- Only titles that are in the channel can be shown. The folders "from your lists", "All movies" and "All series" make the most of them available.
 - Ombi's series lists contain no IMDb ids. They are looked up once in the background, 50 series every 10 minutes.
-- It works for rows that show the tag of an external or AI list without filter conditions, pinned titles or random pick. Rows that show a collection or playlist, and top lists with rank numbers, contain only real titles.
+- It works for rows that show the tag of an external or AI list without filter conditions, pinned titles or random pick. Rows that show a collection or playlist contain only real titles.
 - Users see these titles only if they have access to the requests channel.
 
-The channel titles deliberately get no IMDb id: Ombi's library sync would take them for real titles and report the requests as available.
+The channel titles and the placeholders in top lists deliberately get no IMDb id: Ombi's library sync would take them for real titles and report the requests as available.
 
 The titles keep these types on purpose: a plain `Folder` has no heart in Emby's web app, so series could not be requested, and for a plain `Video` the TV apps show the poster instead of the background.
 
@@ -309,8 +329,9 @@ Changes in this section are applied within a few seconds after saving.
 | Withdraw by removing the heart | on | Removing the heart withdraws a request that was made with the heart, as long as it waits for approval (with the next setting also when it is approved but not available yet). Denied and available requests stay. |
 | Also withdraw approved requests | off | Withdrawing (heart or *My requests*) also takes requests that are approved but not available yet. Ombi then forgets them, but Radarr/Sonarr keep what they already got; remove it there if needed. A request always stays while another user wants it too. |
 | Tell users when their request is available | on | Checks Ombi's requests every 15 minutes and sends the requester an Emby message; users who are offline get it the next time they open an Emby app. Nothing is sent on the first check after installation. |
-| Show requestable titles in Home Screen Companion | off | For the plugin Home Screen Companion, see [Home Screen Companion](#home-screen-companion). The status below it shows how many titles are in its lists. |
-| Requestable titles per row | 10 | How many missing titles are added to a row, from the top of the list; 0 = all. |
+| Home Screen Companion: show in tag rows, Home Screen Companion: show in top lists | off | For the plugin Home Screen Companion, see [Home Screen Companion](#home-screen-companion). The status lines below show how many titles were found and added. |
+| Requestable titles per row | 10 | How many missing titles are added to a tag row or top list, from the top of the list; 0 = all (top lists: at most 100). |
+| List: movies from Home Screen Companion, List: series from Home Screen Companion | on | Folders with the missing titles of its lists; hidden while there are none. |
 | List: popular movies, List: now in cinemas, List: upcoming movies, List: top rated movies, List: seasonal movies, List: trending series, List: popular series, List: anticipated series, List: top rated series | all on | Which list folders the channel shows, each one separately. "Seasonal movies" is Ombi's list for the time of year (e.g. Christmas) and empty outside such seasons. "Anticipated series" fails on some Ombi versions; the folder then stays hidden and the diagnostics show the error. Empty folders are hidden. |
 | Titles per movie list / Titles per series list | 30 each (10–500) | How many titles each list folder shows. The plugin loads a few more from Ombi (50 for 30), because the state filter hides some. More titles make a channel refresh longer. |
 | Show titles that are not requested, Show requested titles (pending approval), Show approved titles (in progress), Show partially available titles, Show denied titles, Show available titles | all on except available | Which states the channel shows. With "Show available titles" off, the *Discover* lists of the web app also leave out available titles (movies already in Emby and complete series). The search is never filtered. |
@@ -337,6 +358,8 @@ The plugin keeps its state in Emby's data folder (`/config/data` in Docker). JSO
 | `ombirequests-catalog.json` | The catalog of "All movies" and "All series", with what Emby last got per title. |
 | `ombirequests-posters.json` | The poster last applied to each channel item. |
 | `ombirequests-home-tags.json` | Tags set for Home Screen Companion, and the IMDb ids of series looked up for it. |
+| `ombirequests-home-lists.json` | Missing titles of the lists of Home Screen Companion with their details. |
+| `ombirequests-toplists/` | Placeholder files of the missing titles in top lists of Home Screen Companion. |
 | `ombirequests-interest.json` | Which Emby users want which title, season or episode, and requests whose owner withdrew while others still want them. |
 | `ombirequests-channel-listed.json` | What Emby last got for each list title, so only changed ones are force-updated. |
 | `ombirequests-channel-lists.json` | The titles of the last successful load of each list, used when Ombi does not answer. |
