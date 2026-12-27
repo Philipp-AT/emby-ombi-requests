@@ -1012,6 +1012,124 @@ Check("the copy of another Emby version is not served", injector.IsActive, false
 ServerConfigProxy.Configuration.DashboardSourcePath = null;
 
 // ---------------------------------------------------------------------------------------------
+Section("Home Screen Companion");
+var hscFile = Path.Combine(dataDir, "homescreencompanion_cache.json");
+var homeTags = new HomeScreenTags(library, appHostProxy, paths, json, logManager);
+Check("not installed: nothing to do", homeTags.Describe(), "Home Screen Companion is not installed.");
+homeTags.CacheFile = () => hscFile;
+BaseItem HomeItem(BaseItem item, long id, string externalId, string status, params string[] tags)
+{
+    item.InternalId = id;
+    item.ExternalId = externalId;
+    item.PresentationUniqueKey = ChannelItemIds.PresentationKey(externalId);
+    item.SetProviderId(ChannelItemIds.StatusProviderKey, status);
+    item.MarkTaggedItemsLoaded();
+    item.SetTags(tags);
+    LibraryProxy.ById[id] = item;
+    return item;
+}
+
+string TagsOf(BaseItem item) => string.Join(",", item.Tags);
+var lists = (Dictionary<string, List<MediaItemDto>>)typeof(OmbiChannel).GetField("lastLoaded", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).GetValue(null);
+var listsBefore = lists.ToDictionary(l => l.Key, l => l.Value);
+var catalogFolders = (config.ChannelAllMovies, config.ChannelAllTv);
+lists.Clear();
+(config.ChannelAllMovies, config.ChannelAllTv) = (false, false);
+lists["movie:popular"] = new List<MediaItemDto>
+{
+    new MediaItemDto { MediaType = "movie", TmdbId = 810001, ImdbId = "tt810001", Status = "None" },
+    new MediaItemDto { MediaType = "movie", TmdbId = 100005, ImdbId = "tt100005", Status = "Available" },
+    new MediaItemDto { MediaType = "movie", TmdbId = 810003, ImdbId = "tt810003", Status = "None" }
+};
+lists["tv:popular"] = new List<MediaItemDto> { new MediaItemDto { MediaType = "tv", TmdbId = 600123, Status = "Requested" } };
+var missingMovie = HomeItem(new MediaBrowser.Controller.Entities.Movies.Movie(), 811, "ombirequests|movie|810001", "None", "request-placeholder");
+var missingCopy = HomeItem(new MediaBrowser.Controller.Entities.Movies.Movie(), 812, "ombirequests|movie|810001", "None", "request-placeholder");
+var presentMovie = HomeItem(new MediaBrowser.Controller.Entities.Movies.Movie(), 813, "ombirequests|movie|100005", "None", "request-placeholder");
+var unlistedMovie = HomeItem(new MediaBrowser.Controller.Entities.Movies.Movie(), 814, "ombirequests|movie|810003", "None", "request-placeholder");
+var missingSeries = HomeItem(new Series(), 815, "ombirequests|tv|600123|tv:popular", "Requested", "request-placeholder");
+var libraryBefore = LibraryProxy.ByExternalId.ToList();
+LibraryProxy.ByExternalId.Clear();
+LibraryProxy.ByExternalId.AddRange(new[] { missingCopy, missingMovie, presentMovie, unlistedMovie, missingSeries });
+void WriteHsc(string content, int minute)
+{
+    File.WriteAllText(hscFile, content);
+    File.SetLastWriteTimeUtc(hscFile, new DateTime(2026, 1, 1, 0, minute, 0, DateTimeKind.Utc));
+}
+
+ombiServer.ShowImdbId = "tt0600123";
+WriteHsc("{\"imdb_tt810001\":[\"Trending\"],\"imdb_tt100005\":[\"Trending\"],\"imdb_tt0600123\":[\"Trending\",\"Shows\"],\"imdb_tt99\":[]}", 1);
+LibraryProxy.Updates.Clear();
+await homeTags.SyncAsync(TimeSpan.Zero, CancellationToken.None);
+Check("switched off: no tags", LibraryProxy.Updates.Count, 0);
+
+config.ShowInHomeScreenCompanion = true;
+service.LibraryIndex.Ids("movie");
+await homeTags.SyncAsync(TimeSpan.Zero, CancellationToken.None);
+Check("a missing title gets the tag, on one copy only", TagsOf(missingMovie) + " " + TagsOf(missingCopy), "request-placeholder,Trending request-placeholder");
+Check("a title in the library and one on no list do not", TagsOf(presentMovie) + " " + TagsOf(unlistedMovie), "request-placeholder request-placeholder");
+Check("a series is found by the IMDb id of its details", TagsOf(missingSeries), "request-placeholder,Shows,Trending");
+Check("the items get no IMDb id (Ombi would report them as available)", new[] { missingMovie, missingSeries }.All(i => i.GetProviderId("Imdb") == null), true);
+
+LibraryProxy.Updates.Clear();
+ombiServer.Calls.Clear();
+await homeTags.SyncAsync(TimeSpan.Zero, CancellationToken.None);
+Check("nothing new: nothing written, Ombi not asked", LibraryProxy.Updates.Count + " " + ombiServer.Calls.Count, "0 0");
+
+// HSC's own sync takes the tags off (it does not know the titles).
+missingMovie.SetTags(new[] { "request-placeholder" });
+typeof(HomeScreenTags).GetMethod("OnItemUpdated", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+    .Invoke(homeTags, new object[] { null, new ItemChangeEventArgs(library) { Item = missingMovie } });
+await homeTags.SyncAsync(TimeSpan.Zero, CancellationToken.None);
+Check("tags HSC removed come back", TagsOf(missingMovie), "request-placeholder,Trending");
+
+missingMovie.SetProviderId(ChannelItemIds.StatusProviderKey, "Available");
+missingCopy.SetProviderId(ChannelItemIds.StatusProviderKey, "Available");
+WriteHsc("{\"imdb_tt810001\":[\"Trending\"],\"imdb_tt0600123\":[\"Shows\"]}", 2);
+homeTags = new HomeScreenTags(library, appHostProxy, paths, json, logManager) { CacheFile = () => hscFile };
+await homeTags.SyncAsync(TimeSpan.Zero, CancellationToken.None);
+Check("available: the tag is taken off, also after a restart", TagsOf(missingMovie), "request-placeholder");
+Check("a tag whose list lost the title is taken off", TagsOf(missingSeries), "request-placeholder,Shows");
+
+// The list has the third movie first, then the series (now also without the tag "Shows").
+config.HomeScreenCompanionTitles = 1;
+WriteHsc("{\"imdb_tt100005\":[\"Top\"],\"imdb_tt810003\":[\"Top\"],\"imdb_tt0600123\":[\"Top\",\"Shows\"]}", 3);
+await homeTags.SyncAsync(TimeSpan.Zero, CancellationToken.None);
+Check("limit per tag: from the top of the list, library titles do not count", TagsOf(unlistedMovie) + " " + TagsOf(missingSeries), "request-placeholder,Top request-placeholder,Shows");
+config.HomeScreenCompanionTitles = 0;
+homeTags.SettingsChanged();
+await homeTags.SyncAsync(TimeSpan.Zero, CancellationToken.None);
+Check("limit 0: all", TagsOf(unlistedMovie) + " " + TagsOf(missingSeries), "request-placeholder,Top request-placeholder,Shows,Top");
+config.HomeScreenCompanionTitles = 10;
+WriteHsc("{\"imdb_tt0600123\":[\"Shows\"]}", 4);
+await homeTags.SyncAsync(TimeSpan.Zero, CancellationToken.None);
+homeTags.Dispose();
+
+WriteHsc("{ damaged", 5);
+var damaged = false;
+try
+{
+    await homeTags.SyncAsync(TimeSpan.Zero, CancellationToken.None);
+}
+catch (System.Text.Json.JsonException)
+{
+    damaged = true;
+}
+
+Check("a half written file changes nothing", damaged + " " + TagsOf(missingSeries), "True request-placeholder,Shows");
+config.ShowInHomeScreenCompanion = false;
+await homeTags.SyncAsync(TimeSpan.Zero, CancellationToken.None);
+Check("switched off: the tags are gone", TagsOf(missingSeries), "request-placeholder");
+LibraryProxy.ByExternalId.Clear();
+LibraryProxy.ByExternalId.AddRange(libraryBefore);
+lists.Clear();
+foreach (var pair in listsBefore)
+{
+    lists[pair.Key] = pair.Value;
+}
+
+(config.ChannelAllMovies, config.ChannelAllTv) = catalogFolders;
+
+// ---------------------------------------------------------------------------------------------
 Directory.Delete(dataDir, true);
 Console.WriteLine();
 Console.WriteLine(fails == 0 ? "ALL PASSED" : fails + " FAILED");

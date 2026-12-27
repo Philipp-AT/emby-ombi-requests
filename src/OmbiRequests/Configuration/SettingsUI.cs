@@ -135,6 +135,21 @@ namespace OmbiRequests.Configuration
                      + "the next time they open Emby.")]
         public bool EnableAvailableNotifications { get; set; }
 
+        [DisplayName("Show requestable titles in Home Screen Companion")]
+        [Description("For the plugin 'Home Screen Companion': its tag rows with an external list (Trakt, MDBList, ...) also show the titles "
+                     + "of the list that are not in Emby yet, as long as they are in this channel. Once a title is in the library, only the real one is shown. "
+                     + "The first time, series follow over some hours, because their IMDb ids are looked up in Ombi.")]
+        public bool ShowInHomeScreenCompanion { get; set; }
+
+        [DisplayName("Requestable titles per row")]
+        [Description("How many titles that are not in Emby yet are added to a row, from the top of the list; 0 = all. "
+                     + "'Max' in Home Screen Companion only counts titles that are in Emby. For a row of 20 titles, set e.g. Max 10 there and 10 here.")]
+        [MinValue(0)]
+        [MaxValue(500)]
+        public int HomeScreenCompanionTitles { get; set; }
+
+        public StatusItem HomeScreenStatus { get; set; } = new StatusItem("Home Screen Companion", string.Empty, ItemStatus.Unavailable);
+
         [DisplayName("List: popular movies")]
         public bool ChannelPopularMovies { get; set; }
 
@@ -277,6 +292,8 @@ namespace OmbiRequests.Configuration
                 EnableWithdrawOnUnfavorite = config.EnableWithdrawOnUnfavorite,
                 WithdrawApprovedRequests = config.WithdrawApprovedRequests,
                 EnableAvailableNotifications = config.EnableAvailableNotifications,
+                ShowInHomeScreenCompanion = config.ShowInHomeScreenCompanion,
+                HomeScreenCompanionTitles = config.HomeScreenCompanionTitles,
                 Language = config.Language,
                 EnableChannel = config.EnableChannel,
                 ChannelPopularMovies = config.ChannelPopularMovies,
@@ -323,6 +340,8 @@ namespace OmbiRequests.Configuration
             config.EnableWithdrawOnUnfavorite = EnableWithdrawOnUnfavorite;
             config.WithdrawApprovedRequests = WithdrawApprovedRequests;
             config.EnableAvailableNotifications = EnableAvailableNotifications;
+            config.ShowInHomeScreenCompanion = ShowInHomeScreenCompanion;
+            config.HomeScreenCompanionTitles = Math.Max(0, Math.Min(500, HomeScreenCompanionTitles));
             config.Language = Language;
             config.EnableChannel = EnableChannel;
             config.ChannelPopularMovies = ChannelPopularMovies;

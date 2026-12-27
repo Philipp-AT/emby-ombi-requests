@@ -75,6 +75,7 @@ namespace OmbiRequests.Requests
 
         /// <summary>"movie:603" → trailer, background, time of the lookup.</summary>
         private readonly ConcurrentDictionary<string, Tuple<string, string, DateTime>> trailerCache = new ConcurrentDictionary<string, Tuple<string, string, DateTime>>();
+        private readonly ConcurrentDictionary<int, string> seriesImdbIds = new ConcurrentDictionary<int, string>();
 
         private readonly ConcurrentDictionary<int, Tuple<string, DateTime>> tvPosterCache = new ConcurrentDictionary<int, Tuple<string, DateTime>>();
 
@@ -555,6 +556,16 @@ namespace OmbiRequests.Requests
             }
 
             return show;
+        }
+
+        /// <summary>IMDb id of a series from details loaded since the start, null if unknown (the lists have none).</summary>
+        public string KnownSeriesImdbId(int tmdbId) => seriesImdbIds.TryGetValue(tmdbId, out var id) ? id : null;
+
+        /// <summary>IMDb id of a series from Ombi's details, null if it has none.</summary>
+        public async Task<string> GetSeriesImdbIdAsync(int tmdbId, CancellationToken cancellationToken)
+        {
+            var details = await GetDetailsAsync(null, await GetContentIdentityAsync(cancellationToken).ConfigureAwait(false), Tv, tmdbId, cancellationToken).ConfigureAwait(false);
+            return string.IsNullOrEmpty(details?.ImdbId) ? null : details.ImdbId;
         }
 
         /// <summary>Trailer of a title whose list entry has none (Ombi's movie lists leave it out), see <see cref="GetTrailerAndBackdropAsync"/>.</summary>
@@ -1297,6 +1308,11 @@ namespace OmbiRequests.Requests
         {
             var tmdbId = ParseId(show.theMovieDbId) ?? (show.id != 0 ? show.id : fallbackTmdbId);
             var details = show as TvDetails;
+            if (!string.IsNullOrEmpty(show.imdbId))
+            {
+                seriesImdbIds[tmdbId] = show.imdbId;
+            }
+
             var dto = new MediaItemDto
             {
                 MediaType = Tv,

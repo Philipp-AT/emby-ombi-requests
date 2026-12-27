@@ -307,6 +307,15 @@ namespace OmbiRequests.Catalog
             }
         }
 
+        /// <summary>All titles with their last known states, without asking Ombi.</summary>
+        public List<CatalogEntry> KnownEntries()
+        {
+            lock (dataLock)
+            {
+                return Data.Entries.ToList();
+            }
+        }
+
         /// <summary>All titles with current request states.</summary>
         public async Task<List<CatalogEntry>> GetEntriesAsync(CancellationToken cancellationToken)
         {

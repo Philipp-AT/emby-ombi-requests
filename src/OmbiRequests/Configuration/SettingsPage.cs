@@ -187,6 +187,8 @@ namespace OmbiRequests.Configuration
             plugin.SaveConfiguration();
             LoadUserAccess();
 
+            Channel.HomeScreenTags.Current?.SettingsChanged();
+
             // Copies the web app (a few seconds) or restores Emby's original one.
             await Task.Run(() => plugin.WebAppInjector.Apply(plugin.Configuration.InjectIntoWebApp)).ConfigureAwait(false);
             UpdateWebAppStatus();
@@ -285,6 +287,9 @@ namespace OmbiRequests.Configuration
 
         private void UpdateDiagnostics()
         {
+            UI.HomeScreenStatus.StatusText = Channel.HomeScreenTags.Current?.Describe() ?? "Not started yet.";
+            UI.HomeScreenStatus.Status = plugin.Configuration.ShowInHomeScreenCompanion ? ItemStatus.Succeeded : ItemStatus.Unavailable;
+
             string Time(DateTime utc) => utc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
 
             UI.DiagnosticsIdentity.StatusText = Diagnostics.ContentIdentity ?? "Not determined yet (after the first channel refresh).";

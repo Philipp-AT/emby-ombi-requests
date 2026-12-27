@@ -109,6 +109,9 @@ namespace OmbiRequests.Tests
             ["approved"] = false, ["requested"] = false, ["available"] = false, ["denied"] = false, ["voteAverage"] = 7.5
         };
 
+        /// <summary>IMDb id in the details of a series; the lists have none, like Ombi's.</summary>
+        public string ShowImdbId { get; set; }
+
         private static JsonObject Show(int tmdb, int? tvdb = null, bool partly = false) => new JsonObject
         {
             ["id"] = tmdb, ["theMovieDbId"] = tmdb.ToString(), ["title"] = "Show " + tmdb, ["overview"] = "Story " + tmdb,
@@ -248,6 +251,7 @@ namespace OmbiRequests.Tests
                 if ((m = Regex.Match(path, @"^/api/v2/Search/tv/moviedb/(500002|500045|6\d{5})$")).Success && method == "GET")
                 {
                     var series = Show(int.Parse(m.Groups[1].Value));
+                    series["imdbId"] = ShowImdbId;
                     series["network"] = new JsonObject { ["name"] = "HBO" };
                     series["seasonRequests"] = new JsonArray(
                         new JsonObject

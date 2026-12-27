@@ -68,6 +68,12 @@ namespace OmbiRequests.Configuration
         /// <summary>Emby message to the requester when a request becomes available.</summary>
         public bool EnableAvailableNotifications { get; set; } = true;
 
+        /// <summary>Titles that are not in the library in the rows of the plugin Home Screen Companion, see <see cref="Channel.HomeScreenTags"/>.</summary>
+        public bool ShowInHomeScreenCompanion { get; set; }
+
+        /// <summary>At most so many of them per tag (home row); 0 = all of the list.</summary>
+        public int HomeScreenCompanionTitles { get; set; } = 10;
+
         /// <summary>
         /// Whether the requests channel exists at all. Off means Emby does not register it at startup;
         /// see <see cref="Channel.OmbiChannel"/>.

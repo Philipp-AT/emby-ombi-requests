@@ -447,6 +447,21 @@ namespace OmbiRequests.Channel
             }
         }
 
+        /// <summary>The titles of the discover lists as last loaded (all states), without "All movies" / "All series".</summary>
+        internal static async Task<List<MediaItemDto>> LoadedTitlesAsync(CancellationToken cancellationToken)
+        {
+            await ListsLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var shown = new HashSet<string>(Plugin.Instance?.Configuration.ChannelCategories() ?? new string[0]);
+                return lastLoaded.Where(l => shown.Contains(l.Key)).SelectMany(l => l.Value).ToList();
+            }
+            finally
+            {
+                ListsLock.Release();
+            }
+        }
+
         /// <summary>
         /// "All movies" can hold tens of thousands of titles, so it is split into A-Z: on every refresh
         /// Emby compares each item of a channel folder with every other one, which gets slow for very
