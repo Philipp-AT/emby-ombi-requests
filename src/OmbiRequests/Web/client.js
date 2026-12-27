@@ -1696,10 +1696,12 @@
         }
 
         var entry = document.querySelector('.ombi-drawer-entry');
+        // No longer highlighted: Emby has already highlighted the entry of the page it went to.
+        var restoreSelection = !entry || entry.classList.contains('navMenuOption-selected');
         if (entry) {
             entry.classList.remove('navMenuOption-selected');
         }
-        if (current.previousSelection && current.previousSelection.isConnected) {
+        if (restoreSelection && current.previousSelection && current.previousSelection.isConnected) {
             current.previousSelection.classList.add('navMenuOption-selected');
         }
         restoreHeaderTitle(current.title);
@@ -2049,9 +2051,29 @@
             if (home.nextElementSibling !== entry) {
                 home.parentNode.insertBefore(entry, home.nextSibling);
             }
+            keepOutOfItemCount(home.parentNode);
         } else if (!entry.parentNode) {
             slider.appendChild(entry);
         }
+    }
+
+    /**
+     * Emby finds the element of a menu entry by counting the elements that match the container's item
+     * selector. Ours has the same classes, so every entry after it would be off by one (searching
+     * highlighted "Requests" instead of "Search"). It is therefore left out of the count.
+     */
+    function keepOutOfItemCount(container) {
+        if (container.__ombiItemSelector || typeof container.getItemSelector !== 'function') {
+            return;
+        }
+        container.__ombiItemSelector = true;
+        var getItemSelector = container.getItemSelector;
+        container.getItemSelector = function () {
+            var selector = getItemSelector.apply(this, arguments);
+            return selector && selector.split(',').map(function (part) {
+                return part.trim() + ':not(.ombi-drawer-entry)';
+            }).join(',');
+        };
     }
 
     var watchedDrawer = null;

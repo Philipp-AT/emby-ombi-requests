@@ -144,8 +144,24 @@ var steps = [
       expect('menu entry back right after Emby rebuilt the menu', !!q('.ombi-drawer-entry') && q('.drawer-home').nextElementSibling === q('.ombi-drawer-entry'), true);
     });
   },
+  function () {
+    // Emby's items container finds the element of a menu entry by counting the matches of its selector.
+    var slider = q('.mainDrawerScrollSlider');
+    slider.innerHTML = '<div class="itemsContainer"><div class="navMenuOption listItem">Expand</div>' +
+      '<div class="navMenuOption listItem drawer-home">Start</div><div class="navMenuOption listItem drawer-search">Search</div></div>';
+    var container = slider.firstChild;
+    container.getItemSelector = function () { return '.card,.listItem'; };
+    container.getElement = function (index) { return this.querySelectorAll(this.getItemSelector())[index]; };
+  },
+  function () {
+    var container = q('.mainDrawerScrollSlider .itemsContainer');
+    expect('our entry does not shift the entries Emby highlights',
+      container.children.length + ' / ' + [0, 1, 2].map(function (i) { return container.getElement(i).textContent; }).join('|'), '4 / Expand|Start|Search');
+  },
   function () { q('.ombi-drawer-entry').click(); },
   function () {
+    expect('only our entry is highlighted on the page', Array.prototype.map.call(document.querySelectorAll('.navMenuOption-selected'),
+      function (el) { return el.classList.contains('ombi-drawer-entry'); }).join('|'), 'true');
     expect('quota line', q('.ombi-quota').classList.contains('hide') ? 'hidden' : q('.ombi-quota').textContent,
       'info_outlineNoch 3 von 10 Filmanfragen · Noch 0 von 2 Serienanfragen (wieder ab 9.11.2026)');
     expect('tabs for an admin', Array.prototype.map.call(document.querySelectorAll('.ombi-tab'), function (t) { return t.textContent; }).join('|'),
